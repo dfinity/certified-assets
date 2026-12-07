@@ -6878,3 +6878,335 @@ mod maintenance {
         }
     }
 }
+
+mod config_update {
+    use super::*;
+    use crate::state::config_update::{
+        ALTERNATIVE_ORIGINS_KEY, DERIVATION_ORIGIN_KEY, IC_DOMAINS_KEY, MAX_ALTERNATIVE_ORIGINS,
+    };
+    use wire_types::CanisterConfig;
+
+    /// This canister, the one receiving the payload.
+    fn openhr() -> Principal {
+        some_principal()
+    }
+
+    fn openteam() -> Principal {
+        Principal::from_text("rdmx6-jaaaa-aaaaa-aaadq-cai").unwrap()
+    }
+
+    fn launchpad() -> Principal {
+        Principal::from_text("rrkah-fqaaa-aaaaa-aaaaq-cai").unwrap()
+    }
+
+    fn entry(name: &str, canister_id: Principal, domains: &[&str]) -> (String, CanisterConfig) {
+        (
+            name.to_string(),
+            CanisterConfig {
+                canister_id,
+                domains: domains.iter().map(|d| d.to_string()).collect(),
+                derivation_origin_canister: None,
+            },
+        )
+    }
+
+    fn derivation_origin(mut entry: (String, CanisterConfig)) -> (String, CanisterConfig) {
+        entry.1.derivation_origin_canister = Some(true);
+        entry
+    }
+
+    /// The three-canister group with `launchpad` as its derivation origin.
+    fn group() -> Vec<(String, CanisterConfig)> {
+        vec![
+            entry("openhr", openhr(), &["openhr.example", "hr.example"]),
+            entry("openteam", openteam(), &["openteam.example"]),
+            derivation_origin(entry("launchpad", launchpad(), &["launchpad.example"])),
+        ]
+    }
+
+    /// `n` distinct, valid domain names.
+    fn distinct_domains(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("d{i}.example")).collect()
+    }
+
+    /// The three files `canister_id` would write for `config`, as
+    /// `(alternative origins, derivation origin, ic-domains)`.
+    fn files(
+        canister_id: Principal,
+        config: &[(String, CanisterConfig)],
+    ) -> Result<(String, String, String), String> {
+        let uploads = State::config_update_uploads(canister_id, config)?;
+        let keys: Vec<&str> = uploads.iter().map(|u| u.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                ALTERNATIVE_ORIGINS_KEY,
+                DERIVATION_ORIGIN_KEY,
+                IC_DOMAINS_KEY
+            ]
+        );
+        let text = |i: usize| String::from_utf8(uploads[i].content.to_vec()).unwrap();
+        Ok((text(0), text(1), text(2)))
+    }
+
+    /// Drives `on_config_update` the way the canister does, as `openhr`.
+    fn update(
+        state: &mut State,
+        config: &[(String, CanisterConfig)],
+        ctx: &SystemContext,
+    ) -> Result<[u8; 32], String> {
+        let assets = State::config_update_uploads(openhr(), config)?;
+        upload_assets(state, assets, ctx)
+    }
+
+    fn body(state: &State, key: &str) -> String {
+        let response = certified_http_request(state, RequestBuilder::get(key).build());
+        assert_eq!(response.status_code, 200, "{key}");
+        String::from_utf8(response.body.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn the_derivation_origin_canister_lists_the_whole_group() {
+        let (origins, derivation_origin, ic_domains) = files(launchpad(), &group()).unwrap();
+
+        // The other canisters' own origins, then every domain, its own included.
+        assert_eq!(
+            origins,
+            format!(
+                "{{\"alternativeOrigins\":[\"https://{}.icp0.io\",\"https://{}.icp0.io\",\
+                 \"https://openhr.example\",\"https://hr.example\",\
+                 \"https://openteam.example\",\"https://launchpad.example\"]}}",
+                openhr(),
+                openteam()
+            )
+        );
+        assert_eq!(
+            derivation_origin,
+            format!("https://{}.icp0.io", launchpad())
+        );
+        assert_eq!(ic_domains, "launchpad.example\n");
+    }
+
+    #[test]
+    fn another_canister_points_at_the_derivation_origin_and_lists_nobody() {
+        let (origins, derivation_origin, ic_domains) = files(openhr(), &group()).unwrap();
+
+        assert_eq!(origins, r#"{"alternativeOrigins":[]}"#);
+        assert_eq!(
+            derivation_origin,
+            format!("https://{}.icp0.io", launchpad())
+        );
+        assert_eq!(ic_domains, "openhr.example\nhr.example\n");
+    }
+
+    #[test]
+    fn without_a_derivation_origin_canister_each_canister_is_its_own() {
+        let mut config = group();
+        config[2].1.derivation_origin_canister = None;
+
+        for (canister_id, own_origins, own_domains) in [
+            (
+                openhr(),
+                r#""https://openhr.example","https://hr.example""#,
+                "openhr.example\nhr.example\n",
+            ),
+            (
+                launchpad(),
+                r#""https://launchpad.example""#,
+                "launchpad.example\n",
+            ),
+        ] {
+            let (origins, derivation_origin, ic_domains) = files(canister_id, &config).unwrap();
+            assert_eq!(
+                origins,
+                format!("{{\"alternativeOrigins\":[{own_origins}]}}")
+            );
+            assert_eq!(derivation_origin, format!("https://{canister_id}.icp0.io"));
+            assert_eq!(ic_domains, own_domains);
+        }
+    }
+
+    #[test]
+    fn an_explicit_false_is_not_a_derivation_origin() {
+        let mut config = group();
+        config[2].1.derivation_origin_canister = Some(false);
+
+        let (_, derivation_origin, _) = files(openhr(), &config).unwrap();
+        assert_eq!(derivation_origin, format!("https://{}.icp0.io", openhr()));
+    }
+
+    #[test]
+    fn a_canister_without_domains_writes_empty_lists() {
+        let config = vec![entry("openhr", openhr(), &[])];
+
+        let (origins, derivation_origin, ic_domains) = files(openhr(), &config).unwrap();
+        assert_eq!(origins, r#"{"alternativeOrigins":[]}"#);
+        assert_eq!(derivation_origin, format!("https://{}.icp0.io", openhr()));
+        assert_eq!(ic_domains, "");
+    }
+
+    #[test]
+    fn a_payload_that_does_not_name_this_canister_is_refused() {
+        let config = vec![entry("openteam", openteam(), &["openteam.example"])];
+
+        let err = files(openhr(), &config).unwrap_err();
+        assert!(err.contains("no entry for this canister"), "{err}");
+    }
+
+    #[test]
+    fn a_canister_listed_twice_is_refused() {
+        let mut config = group();
+        config.push(entry("openteam-again", openteam(), &[]));
+
+        let err = files(openhr(), &config).unwrap_err();
+        assert!(err.contains("listed more than once"), "{err}");
+    }
+
+    #[test]
+    fn two_derivation_origin_canisters_are_refused() {
+        let mut config = group();
+        config[1].1.derivation_origin_canister = Some(true);
+
+        let err = files(openhr(), &config).unwrap_err();
+        assert!(err.contains("more than one canister"), "{err}");
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_bare_hostname_is_refused_wherever_it_is() {
+        for bad in [
+            "",
+            "https://openteam.example",
+            "a b",
+            "ex\"ample.com",
+            "é.com",
+        ] {
+            let mut config = group();
+            // In another canister's entry: the verdict is the same everywhere.
+            config[1].1.domains = vec![bad.to_string()];
+
+            let err = files(openhr(), &config).unwrap_err();
+            assert!(err.contains("invalid domain name"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_domain_listed_twice_is_refused_even_across_canisters_and_cases() {
+        let mut config = group();
+        config[1].1.domains = vec!["OpenHR.example".to_string()];
+
+        let err = files(openhr(), &config).unwrap_err();
+        assert!(err.contains("listed more than once"), "{err}");
+    }
+
+    #[test]
+    fn a_hundred_alternative_origins_are_accepted_and_one_more_refused() {
+        // Two other canisters take two of the hundred places on the origin.
+        let at_limit = |extra: usize| {
+            let mut config = group();
+            config[0].1.domains = distinct_domains(MAX_ALTERNATIVE_ORIGINS - 4 + extra);
+            config
+        };
+
+        for canister_id in [openhr(), launchpad()] {
+            assert!(files(canister_id, &at_limit(0)).is_ok());
+            // Refused on every canister, not only on the one that would have
+            // to serve the list.
+            let err = files(canister_id, &at_limit(1)).unwrap_err();
+            assert!(err.contains("101 alternative origins"), "{err}");
+            assert!(err.contains(&launchpad().to_string()), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_limit_applies_to_each_canister_when_each_is_its_own_origin() {
+        let config = |openteam_domains: usize| {
+            let names = distinct_domains(openteam_domains);
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            vec![
+                entry("openhr", openhr(), &["openhr.example"]),
+                entry("openteam", openteam(), &names),
+            ]
+        };
+
+        assert!(files(openhr(), &config(MAX_ALTERNATIVE_ORIGINS)).is_ok());
+        let err = files(openhr(), &config(MAX_ALTERNATIVE_ORIGINS + 1)).unwrap_err();
+        assert!(err.contains("101 alternative origins"), "{err}");
+    }
+
+    #[test]
+    fn serves_all_three_files_and_a_later_update_replaces_them() {
+        let mut state = State::default();
+        let ctx = mock_system_context();
+
+        // First as the group's derivation origin...
+        let mut config = group();
+        config[2].1.derivation_origin_canister = None;
+        config[0].1.derivation_origin_canister = Some(true);
+        let hash = update(&mut state, &config, &ctx).unwrap();
+        assert_eq!(state.cached_state_hash(), hash);
+
+        let response =
+            certified_http_request(&state, RequestBuilder::get(ALTERNATIVE_ORIGINS_KEY).build());
+        assert_eq!(
+            lookup_header(&response, "Access-Control-Allow-Origin"),
+            Some("*")
+        );
+        assert_eq!(
+            lookup_header(&response, "Content-Type"),
+            Some("application/json")
+        );
+        assert!(body(&state, ALTERNATIVE_ORIGINS_KEY).contains("https://openteam.example"));
+        assert_eq!(
+            body(&state, DERIVATION_ORIGIN_KEY),
+            format!("https://{}.icp0.io", openhr())
+        );
+        assert_eq!(body(&state, IC_DOMAINS_KEY), "openhr.example\nhr.example\n");
+
+        // ...then demoted, with one domain fewer: nothing of the old files stays.
+        let mut config = group();
+        config[0].1.domains = vec!["openhr.example".to_string()];
+        update(&mut state, &config, &ctx).unwrap();
+
+        assert_eq!(
+            body(&state, ALTERNATIVE_ORIGINS_KEY),
+            r#"{"alternativeOrigins":[]}"#
+        );
+        assert_eq!(
+            body(&state, DERIVATION_ORIGIN_KEY),
+            format!("https://{}.icp0.io", launchpad())
+        );
+        assert_eq!(body(&state, IC_DOMAINS_KEY), "openhr.example\n");
+    }
+
+    #[test]
+    fn a_refused_update_leaves_the_existing_files_and_no_session() {
+        let mut state = State::default();
+        let ctx = mock_system_context();
+        update(&mut state, &group(), &ctx).unwrap();
+        let hash = state.cached_state_hash();
+
+        let mut bad = group();
+        bad[0].1.domains = vec!["not a hostname".to_string()];
+        assert!(update(&mut state, &bad, &ctx).is_err());
+
+        assert_eq!(body(&state, IC_DOMAINS_KEY), "openhr.example\nhr.example\n");
+        assert_eq!(state.cached_state_hash(), hash);
+        // No lock was taken: an ordinary sync can start straight away.
+        start_session(&mut state, &ctx);
+    }
+
+    #[test]
+    fn an_update_during_a_sync_is_refused_before_anything_changes() {
+        let mut state = State::default();
+        let ctx = mock_system_context();
+        update(&mut state, &group(), &ctx).unwrap();
+        start_session(&mut state, &ctx);
+
+        let mut config = group();
+        config[0].1.domains = vec!["new.example".to_string()];
+        let err = update(&mut state, &config, &ctx).unwrap_err();
+
+        assert!(err.contains("in progress"), "{err}");
+        assert_eq!(body(&state, IC_DOMAINS_KEY), "openhr.example\nhr.example\n");
+    }
+}

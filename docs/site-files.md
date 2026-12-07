@@ -65,7 +65,8 @@ that isn't in `dir` is deleted. Two pieces work together to change that for chos
 files:
 
 - the `upload_asset` canister method writes a single file outside a deploy
-  (`upload_assets` writes several), and
+  (`upload_assets` writes several, and `on_config_update` writes the files that tie
+  a group of canisters to one sign-in), and
 - a `_preserve` file in `dir` stops later deploys from deleting it.
 
 ### Uploading a single file
@@ -109,6 +110,63 @@ Everything above applies to each file, plus:
   about 2 MB in total. A call with so many small files that the canister can't write
   them in one step is rejected as a whole; split it into smaller calls.
 - **Each path once.** A call that lists the same path twice is rejected.
+
+### Sending a config update
+
+`on_config_update` is for apps made of several frontend canisters that share one
+[Internet Identity](https://docs.internetcomputer.org/guides/authentication/internet-identity/#alternative-origins)
+sign-in, so that a user is the same principal on all of them. You describe the whole
+group once, and send the same description to every canister in it:
+
+```bash
+icp canister call frontend on_config_update '(vec { record { "launchpad"; record { canister_id = principal "ryjl3-tyaaa-aaaaa-aaaba-cai"; domains = vec { "example.com"; "www.example.com" }; derivation_origin_canister = opt true } }; record { "openhr"; record { canister_id = principal "rdmx6-jaaaa-aaaaa-aaadq-cai"; domains = vec { "hr.example.com" }; derivation_origin_canister = opt false } } })'
+```
+
+Each entry has a name of your choosing, and:
+
+| Field | Meaning |
+|-------|---------|
+| `canister_id` | The canister the entry describes. |
+| `domains` | Its custom domains, as bare hostnames without `https://`. |
+| `derivation_origin_canister` | `opt true` on the one canister whose origin the whole group signs in under. Leave it `null` or `opt false` on the others. |
+
+A canister finds the entry with its own ID and rewrites three files:
+
+| File | On the derivation origin canister | On the other canisters |
+|------|-----------------------------------|------------------------|
+| `/.well-known/ic-domains` | Its own `domains`, for [custom domain](#custom-domains) registration. | The same. |
+| `/.well-known/ii-derivation-origin` | Its own `https://<canister-id>.icp0.io`. | The derivation origin canister's `https://<canister-id>.icp0.io`. |
+| `/.well-known/ii-alternative-origins` | Every other canister's `https://<canister-id>.icp0.io`, and every domain in the group. | An empty list. |
+
+If no entry is marked as the derivation origin, each canister is its own: it writes
+its own `https://<canister-id>.icp0.io` to `ii-derivation-origin` and its own domains
+to `ii-alternative-origins`.
+
+Your frontend still has to pass the derivation origin to Internet Identity when
+signing in. It can read it from `/.well-known/ii-derivation-origin`.
+
+The call returns `(variant { Ok })`, or `(variant { Err = "..." })` with the reason and
+nothing written. It is refused if:
+
+- no entry, or more than one, has the canister's own ID,
+- more than one entry is marked as the derivation origin,
+- a domain isn't a bare hostname, or appears twice,
+- one canister would have to list more than 100 alternative origins, which is Internet
+  Identity's limit, or
+- an upload would be refused: during a deploy, or on a canister that
+  [deploys by proposal](governance.md).
+
+The whole description is checked each time, so every canister gives the same answer
+to it.
+
+The three files are written like any other upload, all or none, so the next deploy
+deletes them unless `_preserve` names them:
+
+```
+/.well-known/ii-alternative-origins
+/.well-known/ii-derivation-origin
+/.well-known/ic-domains
+```
 
 ### Listing files in `_preserve`
 

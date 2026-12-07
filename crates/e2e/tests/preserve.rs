@@ -1,9 +1,13 @@
 //! `upload_asset` / `upload_assets` + `_preserve`: the discouraged escape hatch for a file that is
-//! written outside a deploy and kept across later ones.
+//! written outside a deploy and kept across later ones. Also `on_config_update`, which writes
+//! its files the same way.
 
-use e2e::{LocalNetwork, committed_doc, documented_calls, http_fetch, icp_cmd, setup_example};
+use e2e::{
+    LocalNetwork, canister_id, committed_doc, documented_calls, http_fetch, icp_cmd, setup_example,
+};
 use reqwest::StatusCode;
 use std::fs;
+use wire_types::ConfigUpdateResult;
 
 const ORIGINS: &str = "/.well-known/ii-alternative-origins";
 const BANNER: &str = "/uploads/banner.txt";
@@ -76,4 +80,81 @@ fn uploaded_file_survives_deploys_only_while_preserved() {
     fs::remove_file(project.join("dist/_preserve")).unwrap();
     deploy(project);
     assert_eq!(http_fetch(project, ORIGINS).status(), StatusCode::NOT_FOUND);
+}
+
+/// Send the `on_config_update` call `docs/site-files.md` documents, with the
+/// documented derivation origin canister's id swapped for the deployed one,
+/// and check the three files it writes.
+#[test]
+fn documented_config_update_writes_the_three_well_known_files() {
+    /// The id the documented call gives its derivation origin canister.
+    const DOCUMENTED_ID: &str = "ryjl3-tyaaa-aaaaa-aaaba-cai";
+    /// The id it gives the other canister of the group.
+    const OTHER_ID: &str = "rdmx6-jaaaa-aaaaa-aaadq-cai";
+
+    let tmp = setup_example("static-site");
+    let project = tmp.path();
+    let _network = LocalNetwork::start(project);
+    deploy(project);
+    let id = canister_id(project, "frontend");
+
+    let calls = documented_calls(&committed_doc("docs/site-files.md"), &["on_config_update"]);
+    assert_eq!(
+        calls.len(),
+        1,
+        "expected one documented on_config_update call"
+    );
+    let (method, args) = &calls[0];
+    assert!(args.contains(DOCUMENTED_ID), "{args}");
+    // The reply is decoded here, not read from the CLI's text: the wasm the
+    // tests deploy carries no interface, so the CLI can't name the variant.
+    let send = |args: &str| -> ConfigUpdateResult {
+        let output = icp_cmd(project)
+            .args(["canister", "call", "frontend", method, args, "-o", "hex"])
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let bytes = hex::decode(String::from_utf8_lossy(&output.stdout).trim()).expect("hex reply");
+        candid::decode_one(&bytes).expect("failed to decode the on_config_update reply")
+    };
+    assert_eq!(
+        send(&args.replace(DOCUMENTED_ID, &id)),
+        ConfigUpdateResult::Ok
+    );
+
+    let text = |path: &str| {
+        let response = http_fetch(project, path);
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        response.text().unwrap()
+    };
+    assert_eq!(
+        text(ORIGINS),
+        format!(
+            "{{\"alternativeOrigins\":[\"https://{OTHER_ID}.icp0.io\",\
+             \"https://example.com\",\"https://www.example.com\",\
+             \"https://hr.example.com\"]}}"
+        )
+    );
+    assert_eq!(
+        text("/.well-known/ii-derivation-origin"),
+        format!("https://{id}.icp0.io")
+    );
+    assert_eq!(
+        text("/.well-known/ic-domains"),
+        "example.com\nwww.example.com\n"
+    );
+
+    // The unchanged documented call names two other canisters: refused, with
+    // the reason in the reply and the files as they were.
+    match send(args) {
+        ConfigUpdateResult::Err(reason) => {
+            assert!(reason.contains("no entry for this canister"), "{reason}")
+        }
+        ConfigUpdateResult::Ok => panic!("a payload not naming the canister was accepted"),
+    }
+    assert_eq!(
+        text("/.well-known/ii-derivation-origin"),
+        format!("https://{id}.icp0.io")
+    );
 }

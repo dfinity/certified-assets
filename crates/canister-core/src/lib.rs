@@ -28,8 +28,8 @@ pub use http::{HttpRequest, HttpResponse};
 pub use protection::{IssueTokenArgs, ProtectionStatus, TokenInfo};
 pub use serde_bytes::ByteBuf;
 pub use wire_types::{
-    AssetDetails, ChunkId, ExecuteOperationsArguments, InitArgs, RedirectRule, StartSyncResult,
-    UploadAssetArguments, UploadChunksArguments, Version,
+    AssetDetails, CanisterConfig, ChunkId, ConfigUpdateResult, ExecuteOperationsArguments,
+    InitArgs, RedirectRule, StartSyncResult, UploadAssetArguments, UploadChunksArguments, Version,
 };
 
 thread_local! {
@@ -187,6 +187,16 @@ pub async fn execute_operations(arg: ExecuteOperationsArguments) -> Option<ByteB
 /// redirect rules and recomputes the hash exactly as a deploy does. See
 /// [`State::begin_upload_assets`] for when it is refused.
 pub async fn upload_assets(assets: Vec<UploadAssetArguments>) -> ByteBuf {
+    try_upload_assets(assets)
+        .await
+        .unwrap_or_else(|msg| trap(&msg))
+}
+
+/// [`upload_assets`], except that an upload refused before anything changed
+/// (see [`State::begin_upload_assets`]) is returned as an `Err` instead of
+/// trapping. A failure after that still traps: the sync lock is held by then,
+/// and only a trap rolls it back.
+async fn try_upload_assets(assets: Vec<UploadAssetArguments>) -> Result<ByteBuf, String> {
     let system_context = SystemContext::new();
     let caller = msg_caller();
 
@@ -195,12 +205,13 @@ pub async fn upload_assets(assets: Vec<UploadAssetArguments>) -> ByteBuf {
         // As in `start_sync`: capture the env before any asset is certified,
         // so an uploaded HTML asset carries the current `ic_env` cookie.
         s.capture_env_at_sync_start(&CanisterEnv::load());
-        let hashing = s.apply_upload_operations(&call, &system_context)?;
+        let hashing = s
+            .apply_upload_operations(&call, &system_context)
+            .unwrap_or_else(|msg| trap(&msg));
         // Every asset is written and published; `with_state_mut` sets
         // `certified_data` before the first yield.
-        Ok((call, hashing))
-    })
-    .unwrap_or_else(|msg: String| trap(&msg));
+        Ok::<_, String>((call, hashing))
+    })?;
 
     // Only the state-hash recompute is left, which changes nothing served, so
     // it is safe to spread across messages.
@@ -212,12 +223,41 @@ pub async fn upload_assets(assets: Vec<UploadAssetArguments>) -> ByteBuf {
     .unwrap_or_else(|msg| trap(&msg))
     .unwrap_or_else(|| trap("upload did not finalize"));
 
-    ByteBuf::from(state_hash.to_vec())
+    Ok(ByteBuf::from(state_hash.to_vec()))
 }
 
 /// Writes one asset outside a sync: [`upload_assets`] with a single entry.
 pub async fn upload_asset(arg: UploadAssetArguments) -> ByteBuf {
     upload_assets(vec![arg]).await
+}
+
+/// Reacts to a change in the configuration of the group of canisters this one
+/// belongs to, by rewriting the three well-known files it serves about itself:
+/// `/.well-known/ii-alternative-origins`, `/.well-known/ii-derivation-origin`
+/// and `/.well-known/ic-domains`. See [`State::config_update_uploads`] for
+/// what goes in each.
+///
+/// The write is an [`upload_assets`] of the three files, so they change
+/// together or not at all, and everything an upload implies holds: refused in
+/// by-proposal mode and during a sync, in no build, and deleted by the next
+/// sync unless `_preserve` names the files.
+///
+/// A payload this canister cannot act on, or an upload refused before it
+/// started, is reported as [`ConfigUpdateResult::Err`] with nothing written,
+/// so one caller can send the payload to a whole group and collect the
+/// verdicts.
+///
+/// Named for the event, not the action, because further reactions are expected
+/// to be added here.
+pub async fn on_config_update(config: Vec<(String, CanisterConfig)>) -> ConfigUpdateResult {
+    let uploaded = match State::config_update_uploads(ic_cdk::api::canister_self(), &config) {
+        Ok(assets) => try_upload_assets(assets).await,
+        Err(msg) => Err(msg),
+    };
+    match uploaded {
+        Ok(_) => ConfigUpdateResult::Ok,
+        Err(msg) => ConfigUpdateResult::Err(msg),
+    }
 }
 
 pub fn get_asset_details(start_after: Option<String>) -> Vec<AssetDetails> {

@@ -301,6 +301,32 @@ pub struct UploadAssetArguments {
     pub content: ByteBuf,
 }
 
+/// One canister's entry in the map the `on_config_update` endpoint takes.
+///
+/// The map describes a group of canisters that share one Internet Identity
+/// derivation origin, and the same map is sent unchanged to each of them: a
+/// receiver finds the entry carrying its own id and reads the others to learn
+/// what the group looks like.
+#[derive(Clone, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
+pub struct CanisterConfig {
+    /// The canister this entry describes.
+    pub canister_id: Principal,
+    /// Custom domain names the canister is served from, as bare hostnames
+    /// (`example.com`, no `https://`).
+    pub domains: Vec<String>,
+    /// `Some(true)` on the one canister whose origin every canister in the
+    /// group derives Internet Identity principals for. Absent means `false`.
+    pub derivation_origin_canister: Option<bool>,
+}
+
+/// What the `on_config_update` endpoint returns: `Err` carries the reason the
+/// update was refused, in which case nothing was written.
+#[derive(Clone, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
+pub enum ConfigUpdateResult {
+    Ok,
+    Err(String),
+}
+
 /// One encoding of an asset, as the `get_asset_details` query reports it.
 #[derive(Clone, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
 pub struct AssetEncodingDetails {
