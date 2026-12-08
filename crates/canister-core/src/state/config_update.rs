@@ -31,6 +31,29 @@ fn canister_origin(canister_id: Principal) -> String {
     format!("https://{canister_id}.icp0.io")
 }
 
+/// Whether `name` is a hostname as DNS accepts one (RFC 1123): at most 253
+/// characters, in dot-separated labels of 1 to 63 letters, digits and hyphens
+/// that neither start nor end with a hyphen. A name whose last label is all
+/// digits is refused too, since a browser reads it as an IPv4 address, not a
+/// domain.
+///
+/// Written out here instead of taken from a crate: the rule is a few lines,
+/// and every dependency of the canister is code its controllers have to trust.
+fn is_hostname(name: &str) -> bool {
+    let label_ok = |label: &str| {
+        (1..=63).contains(&label.len())
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    name.len() <= 253
+        && name.split('.').all(label_ok)
+        && !name
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.chars().all(|c| c.is_ascii_digit()))
+}
+
 impl State {
     /// Builds the uploads behind the `on_config_update` endpoint: the three
     /// well-known files, derived from `config` as seen by `canister_id`.
@@ -64,16 +87,23 @@ impl State {
     /// Refused: a payload that does not name this canister, a canister id or a
     /// domain listed twice, more than one derivation origin, a name that is
     /// not a bare hostname, and a derivation origin that would have to list
-    /// more than [`MAX_ALTERNATIVE_ORIGINS`] origins. Names are held to the
-    /// hostname alphabet, which is also what lets the JSON be written without
-    /// an escaper; hostnames are case-insensitive, so names differing only in
-    /// case count as repeats.
+    /// more than [`MAX_ALTERNATIVE_ORIGINS`] origins. Names must be valid
+    /// hostnames (see [`is_hostname`]), which is also what lets the JSON be
+    /// written without an escaper.
+    ///
+    /// Hostnames are case-insensitive, so names differing only in case count
+    /// as repeats, and every name is written in lowercase: a browser reports
+    /// its origin in lowercase, and Internet Identity compares the origins in
+    /// the list to it as strings.
     pub fn config_update_uploads(
         canister_id: Principal,
         config: &[(String, CanisterConfig)],
     ) -> Result<Vec<UploadAssetArguments>, String> {
         let mut ids = BTreeSet::new();
         let mut domains = BTreeSet::new();
+        // The payload with its names lowercased, which is the only form in
+        // which they are used from here on.
+        let mut lowercased = Vec::with_capacity(config.len());
         for (name, entry) in config {
             if !ids.insert(entry.canister_id) {
                 return Err(format!(
@@ -82,21 +112,25 @@ impl State {
                 ));
             }
             for domain in &entry.domains {
-                let valid = !domain.is_empty()
-                    && domain
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
-                if !valid {
+                if !is_hostname(domain) {
                     return Err(format!(
                         "invalid domain name {domain:?} for {name:?}: expected a bare \
-                         hostname such as \"example.com\" (letters, digits, '-' and '.')"
+                         hostname such as \"example.com\" (dot-separated labels of \
+                         letters, digits and '-')"
                     ));
                 }
                 if !domains.insert(domain.to_ascii_lowercase()) {
                     return Err(format!("domain name {domain:?} is listed more than once"));
                 }
             }
+            let mut entry = entry.clone();
+            entry
+                .domains
+                .iter_mut()
+                .for_each(|d| d.make_ascii_lowercase());
+            lowercased.push((name, entry));
         }
+        let config = &lowercased;
 
         let Some((_, me)) = config.iter().find(|(_, e)| e.canister_id == canister_id) else {
             return Err(format!("no entry for this canister ({canister_id})"));

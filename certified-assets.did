@@ -199,7 +199,7 @@ type CanisterConfig = record {
   // The canister this entry describes.
   canister_id: principal;
   // Custom domain names the canister is served from, as bare hostnames
-  // (`example.com`, no `https://`).
+  // (`example.com`, no `https://`). Written to the files in lowercase.
   domains: vec text;
   // `opt true` on the one canister whose origin every canister in the group
   // derives Internet Identity principals for. `null` means `false`.
@@ -418,7 +418,7 @@ service: (opt InitArgs) -> {
   //
   // Returns `Err` and writes nothing if the payload has no entry for this
   // canister, lists a canister id or a domain twice, marks more than one
-  // derivation origin canister, contains a name that is not a bare hostname,
+  // derivation origin canister, contains a name that is not a valid hostname,
   // or would put more than 100 origins (Internet Identity's limit) in one
   // `ii-alternative-origins` file. The whole payload is checked, so every
   // canister it is sent to reaches the same verdict.

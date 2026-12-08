@@ -7072,13 +7072,30 @@ mod config_update {
     }
 
     #[test]
-    fn a_name_that_is_not_a_bare_hostname_is_refused_wherever_it_is() {
+    fn a_name_that_is_not_a_valid_hostname_is_refused_wherever_it_is() {
+        let long_label = format!("{}.example", "a".repeat(64));
+        let long_name = format!("{}example", "a.".repeat(124));
+        assert_eq!(long_name.len(), 255);
         for bad in [
             "",
             "https://openteam.example",
             "a b",
             "ex\"ample.com",
             "é.com",
+            "under_score.example",
+            // Empty labels.
+            ".",
+            "a..example.com",
+            ".example.com",
+            "example.com.",
+            // A hyphen at either end of a label.
+            "-bad.example.com",
+            "bad-.example.com",
+            // Too long: one label, then the whole name.
+            &long_label,
+            &long_name,
+            // An IPv4 address, not a domain.
+            "192.168.0.1",
         ] {
             let mut config = group();
             // In another canister's entry: the verdict is the same everywhere.
@@ -7087,6 +7104,51 @@ mod config_update {
             let err = files(openhr(), &config).unwrap_err();
             assert!(err.contains("invalid domain name"), "{bad:?}: {err}");
         }
+    }
+
+    #[test]
+    fn names_at_the_length_limits_and_with_inner_hyphens_and_digits_are_accepted() {
+        let label = format!("{}.example", "a".repeat(63));
+        let name = format!("{}example.org", "a.".repeat(121));
+        assert_eq!(name.len(), 253);
+        let config = vec![entry(
+            "openhr",
+            openhr(),
+            &[
+                &label,
+                &name,
+                "my-app.example",
+                "4chan.example",
+                "xn--bcher-kva.example",
+            ],
+        )];
+
+        files(openhr(), &config).unwrap();
+    }
+
+    #[test]
+    fn names_are_written_in_lowercase() {
+        let mut config = group();
+        config[0].1.domains = vec!["OpenHR.Example".to_string()];
+        config[2].1.domains = vec!["LaunchPad.EXAMPLE".to_string()];
+
+        // On the derivation origin, the other canisters' names and its own.
+        let (origins, _, ic_domains) = files(launchpad(), &config).unwrap();
+        assert!(origins.contains("\"https://openhr.example\""), "{origins}");
+        assert!(
+            origins.contains("\"https://launchpad.example\""),
+            "{origins}"
+        );
+        assert_eq!(ic_domains, "launchpad.example\n");
+
+        // And on a canister that is its own derivation origin.
+        config[2].1.derivation_origin_canister = None;
+        let (origins, _, ic_domains) = files(openhr(), &config).unwrap();
+        assert_eq!(
+            origins,
+            r#"{"alternativeOrigins":["https://openhr.example"]}"#
+        );
+        assert_eq!(ic_domains, "openhr.example\n");
     }
 
     #[test]

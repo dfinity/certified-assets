@@ -127,7 +127,7 @@ Each entry has a name of your choosing, and:
 | Field | Meaning |
 |-------|---------|
 | `canister_id` | The canister the entry describes. |
-| `domains` | Its custom domains, as bare hostnames without `https://`. |
+| `domains` | Its custom domains, as bare hostnames without `https://`. They are written to the files in lowercase. |
 | `derivation_origin_canister` | `opt true` on the one canister whose origin the whole group signs in under. Leave it `null` or `opt false` on the others. |
 
 A canister finds the entry with its own ID and rewrites three files:
@@ -150,7 +150,7 @@ nothing written. It is refused if:
 
 - no entry, or more than one, has the canister's own ID,
 - more than one entry is marked as the derivation origin,
-- a domain isn't a bare hostname, or appears twice,
+- a domain isn't a valid hostname such as `example.com`, or appears twice,
 - one canister would have to list more than 100 alternative origins, which is Internet
   Identity's limit, or
 - an upload would be refused: during a deploy, or on a canister that

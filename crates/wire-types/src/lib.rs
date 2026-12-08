@@ -312,7 +312,7 @@ pub struct CanisterConfig {
     /// The canister this entry describes.
     pub canister_id: Principal,
     /// Custom domain names the canister is served from, as bare hostnames
-    /// (`example.com`, no `https://`).
+    /// (`example.com`, no `https://`). The canister writes them in lowercase.
     pub domains: Vec<String>,
     /// `Some(true)` on the one canister whose origin every canister in the
     /// group derives Internet Identity principals for. Absent means `false`.
