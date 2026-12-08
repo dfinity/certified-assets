@@ -1,7 +1,7 @@
 name: Release
 
-# Triggered by pushing a `v<semver>` tag (e.g. v0.1.0) matching the single
-# workspace version in Cargo.toml. Create it with `make tag` and push it. That
+# Triggered by pushing a `v<semver>` tag (e.g. v0.1.0, or v1.1.0-beta.1 for a
+# beta) matching the single workspace version in Cargo.toml. Create it with `make tag` and push it. That
 # version is compiled into both modules via CARGO_PKG_VERSION and is what the
 # canister's `version` query returns at runtime, so the tag maps straight to the
 # released artifacts.
@@ -112,14 +112,17 @@ jobs:
           # is published as a GitHub pre-release (kept out of "Latest release")
           # with its origin in the title, so it's clearly distinguishable from a
           # main release without being blocked.
-          if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            flag=--latest
-          else
+          flag=--latest
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             origin=$(git branch -r --contains "$GITHUB_SHA" --format='%(refname:short)' \
                      | grep -vx 'origin/HEAD' | head -n1)
             title="$title — off-main (${origin:-detached HEAD} @ $(git rev-parse --short "$GITHUB_SHA"))"
             flag=--prerelease
           fi
+          # A beta (v1.1.0-beta.1) is a pre-release wherever it was cut from.
+          case "$GITHUB_REF_NAME" in
+            *-*) flag=--prerelease ;;
+          esac
 
           # Idempotent: a re-run re-uploads the assets instead of failing if the
           # release already exists (e.g. a prior run died after creating it).

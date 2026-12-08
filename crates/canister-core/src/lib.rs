@@ -474,12 +474,7 @@ pub fn commit_proposed_state(state_hash_hex: String) {
 pub fn validate_commit_proposed_state(state_hash_hex: String) -> Result<String, String> {
     let expected = governance::parse_state_hash(&state_hash_hex)?;
     let rendered = hex::encode(expected);
-    let Version {
-        major,
-        minor,
-        patch,
-    } = wire_types::VERSION;
-    let version = format!("{major}.{minor}.{patch}");
+    let version = wire_types::VERSION;
     match STATE.with_borrow(|s| s.proposed_state()) {
         ProposedState::Staged {
             prospective_state_hash,
