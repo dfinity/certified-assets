@@ -292,8 +292,9 @@ service: (opt InitArgs) -> {
   // breaking (reinstall + re-upload all state) and a patch-only change is
   // non-breaking (in-place upgrade preserves state); from 1.0.0 the major plays
   // that role. 0.4.x counts as part of the 1.x series, so it upgrades to 1.x in
-  // place.
-  version: () -> (record { major: nat32; minor: nat32; patch: nat32 }) query;
+  // place. `beta = opt n` marks the pre-release `major.minor.patch-beta.n`,
+  // which precedes that release and is in its series; a release has `null`.
+  version: () -> (record { major: nat32; minor: nat32; patch: nat32; beta: opt nat32 }) query;
 
   // ───────── HTTP gateway ─────────
   // Standard canister HTTP interface; see

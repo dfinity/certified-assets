@@ -86,6 +86,23 @@ The workflow re-reads the version from `Cargo.toml`, rejects a tag that doesn't
 match, then runs `make release` and publishes `dist/canister-release.wasm.gz`
 and `dist/plugin-release.wasm` to a GitHub release named for the version.
 
+### Betas
+
+To let people try a release before it is final, set the version to
+`<major>.<minor>.<patch>-beta.<n>` (e.g. `1.1.0-beta.1`) and tag it the same way.
+`-beta.<n>` is the only suffix the build accepts.
+
+- **It is its own version.** The canister reports `1.1.0-beta.1` and only the
+  `1.1.0-beta.1` plugin syncs to it. It sorts before `1.1.0` and after `1.0.x`.
+- **It is published as a GitHub pre-release**, never as "Latest", with the same
+  artifacts as a release, `recipe.hbs` included. It is not published to the recipe
+  registry: `scripts/publish-recipe.sh` refuses a beta. To try one, point a project
+  at the pre-release's `recipe.hbs`.
+- **It is in the series of the release it leads up to.** Moving from a beta to the
+  next beta or to the final release is an in-place upgrade, so stable state written
+  by a beta has to stay readable. A stable-state shape that shipped in a beta can't
+  be changed before the final release without breaking the canisters that tried it.
+
 ## Recipe
 
 Most users don't reference the canister/plugin wasm directly — they use the

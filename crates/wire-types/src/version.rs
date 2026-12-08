@@ -46,17 +46,34 @@ use serde::{Deserialize, Serialize};
 /// Semver version this artifact was built from, taken verbatim from the
 /// workspace `version` in `Cargo.toml`.
 ///
-/// Fields are declared major → minor → patch, so the derived [`Ord`] is exactly
-/// semver precedence (we never use pre-release suffixes). It derives
+/// [`Ord`] is semver precedence: by major, minor and patch, and then a beta
+/// before the release it leads up to (`1.1.0-beta.2 < 1.1.0`). It derives
 /// [`CandidType`] so the canister can return it from the `version` query and the
 /// plugin can decode and compare it.
-#[derive(
-    CandidType, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug,
-)]
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Version {
     pub major: u32,
     pub minor: u32,
     pub patch: u32,
+    /// `Some(n)` for the pre-release `major.minor.patch-beta.n`, `None` for a
+    /// release. The only pre-release form there is. Optional on the wire, so a
+    /// canister built before betas existed reads as a release.
+    pub beta: Option<u32>,
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        // A release sorts after every beta of the same triple, so `None` is
+        // the greatest `beta`, which is the reverse of `Option`'s own order.
+        let key = |v: &Version| (v.major, v.minor, v.patch, v.beta.is_none(), v.beta);
+        key(self).cmp(&key(other))
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// This artifact's version, parsed from `CARGO_PKG_VERSION` at compile time.
@@ -67,17 +84,18 @@ pub struct Version {
 /// recompiles everything downstream.
 pub const VERSION: Version = parse_version(env!("CARGO_PKG_VERSION"));
 
-/// Parse a plain `major.minor.patch` string into a [`Version`] at compile time.
-/// Anything that isn't exactly three dot-separated decimal fields fails the
-/// build — we never publish a pre-release/build-metadata suffix, so the parser
-/// stays this strict on purpose.
+/// Parse a `major.minor.patch` or `major.minor.patch-beta.n` string into a
+/// [`Version`] at compile time. Anything else fails the build: `-beta.n` is the
+/// only pre-release suffix we publish, and we never publish build metadata, so
+/// the parser stays this strict on purpose.
 const fn parse_version(s: &str) -> Version {
+    const BETA: &[u8] = b"-beta.";
     let bytes = s.as_bytes();
     let mut parts = [0u32; 3];
     let mut idx = 0; // which field we're filling: 0=major, 1=minor, 2=patch
     let mut seen_digit = false;
     let mut i = 0;
-    while i < bytes.len() {
+    while i < bytes.len() && bytes[i] != b'-' {
         let b = bytes[i];
         if b == b'.' {
             assert!(seen_digit, "CARGO_PKG_VERSION field must contain digits");
@@ -98,10 +116,36 @@ const fn parse_version(s: &str) -> Version {
         idx == 2 && seen_digit,
         "CARGO_PKG_VERSION must be major.minor.patch"
     );
+
+    let mut beta = None;
+    if i < bytes.len() {
+        let mut j = 0;
+        while j < BETA.len() {
+            assert!(
+                i + j < bytes.len() && bytes[i + j] == BETA[j],
+                "the only pre-release suffix CARGO_PKG_VERSION may carry is -beta.<n>"
+            );
+            j += 1;
+        }
+        i += BETA.len();
+        assert!(i < bytes.len(), "-beta. must be followed by a number");
+        let mut n = 0u32;
+        while i < bytes.len() {
+            let b = bytes[i];
+            assert!(
+                b >= b'0' && b <= b'9',
+                "-beta. must be followed by a number"
+            );
+            n = n * 10 + (b - b'0') as u32;
+            i += 1;
+        }
+        beta = Some(n);
+    }
     Version {
         major: parts[0],
         minor: parts[1],
         patch: parts[2],
+        beta,
     }
 }
 
@@ -113,6 +157,9 @@ impl Version {
     /// axis so the series is `(0, minor)`; from 1.0 the major alone is, so it's
     /// `(major, 0)`. The `0.4` series is the exception: its stable state is
     /// exactly what `1.0.0` shipped, so it belongs to series `(1, 0)`.
+    ///
+    /// A beta is in the series of the release it leads up to, so stable state
+    /// a beta wrote must stay readable by that release and its successors.
     pub const fn series(self) -> (u32, u32) {
         if self.major == 0 && self.minor == 4 {
             (1, 0)
@@ -135,7 +182,11 @@ impl Version {
 
 impl core::fmt::Display for Version {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        match self.beta {
+            Some(n) => write!(f, "-beta.{n}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -148,6 +199,16 @@ mod tests {
             major,
             minor,
             patch,
+            beta: None,
+        }
+    }
+
+    const fn beta(major: u32, minor: u32, patch: u32, n: u32) -> Version {
+        Version {
+            major,
+            minor,
+            patch,
+            beta: Some(n),
         }
     }
 
@@ -158,8 +219,70 @@ mod tests {
     }
 
     #[test]
+    fn parse_version_reads_a_beta_suffix() {
+        assert_eq!(parse_version("1.1.0-beta.1"), beta(1, 1, 0, 1));
+        assert_eq!(parse_version("1.1.0-beta.12"), beta(1, 1, 0, 12));
+        assert_eq!(parse_version("1.1.0-beta.0"), beta(1, 1, 0, 0));
+    }
+
+    #[test]
+    fn parse_version_refuses_any_other_suffix() {
+        for bad in [
+            "1.1.0-rc.1",
+            "1.1.0-beta",
+            "1.1.0-beta.",
+            "1.1.0-beta.x",
+            "1.1.0-beta.1.2",
+            "1.1.0-beta.1+build",
+            "1.1.0+build",
+            "1.1-beta.1",
+            "1.1.0-",
+        ] {
+            let parsed = std::panic::catch_unwind(|| parse_version(bad));
+            assert!(parsed.is_err(), "{bad} parsed as {parsed:?}");
+        }
+    }
+
+    #[test]
+    fn a_beta_sorts_before_its_release_and_after_the_previous_one() {
+        assert!(v(1, 0, 9) < beta(1, 1, 0, 1));
+        assert!(beta(1, 1, 0, 1) < beta(1, 1, 0, 2));
+        assert!(beta(1, 1, 0, 2) < beta(1, 1, 0, 10));
+        assert!(beta(1, 1, 0, 10) < v(1, 1, 0));
+        assert!(v(1, 1, 0) < beta(1, 1, 1, 1));
+    }
+
+    #[test]
+    fn a_beta_is_a_different_version_in_the_same_series_as_its_release() {
+        assert_ne!(beta(1, 1, 0, 1), v(1, 1, 0));
+        assert_ne!(beta(1, 1, 0, 1), beta(1, 1, 0, 2));
+        assert!(beta(1, 1, 0, 1).upgrade_compatible_with(v(1, 0, 0)));
+        assert!(v(1, 1, 0).upgrade_compatible_with(beta(1, 1, 0, 1)));
+        assert!(!beta(2, 0, 0, 1).upgrade_compatible_with(v(1, 9, 0)));
+    }
+
+    #[test]
+    fn a_version_without_the_beta_field_decodes_as_a_release() {
+        // What a canister built before betas existed returns from `version`.
+        #[derive(CandidType)]
+        struct Old {
+            major: u32,
+            minor: u32,
+            patch: u32,
+        }
+        let bytes = candid::encode_one(Old {
+            major: 1,
+            minor: 0,
+            patch: 0,
+        })
+        .unwrap();
+        assert_eq!(candid::decode_one::<Version>(&bytes).unwrap(), v(1, 0, 0));
+    }
+
+    #[test]
     fn cargo_pkg_version_parses() {
-        // The build-time constant must parse, i.e. Cargo.toml stays plain semver.
+        // The build-time constant must parse, i.e. Cargo.toml stays a plain
+        // triple or a `-beta.n` of one.
         assert_eq!(VERSION, parse_version(env!("CARGO_PKG_VERSION")));
     }
 
@@ -167,6 +290,7 @@ mod tests {
     fn display_renders_dotted_triple() {
         assert_eq!(v(0, 1, 0).to_string(), "0.1.0");
         assert_eq!(v(1, 20, 3).to_string(), "1.20.3");
+        assert_eq!(beta(1, 1, 0, 1).to_string(), "1.1.0-beta.1");
     }
 
     #[test]
