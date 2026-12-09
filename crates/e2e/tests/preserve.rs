@@ -131,14 +131,14 @@ fn documented_config_update_writes_the_three_well_known_files() {
     assert_eq!(
         text(ORIGINS),
         format!(
-            "{{\"alternativeOrigins\":[\"https://{OTHER_ID}.icp0.io\",\
+            "{{\"alternativeOrigins\":[\"https://{OTHER_ID}.icp.net\",\
              \"https://example.com\",\"https://www.example.com\",\
              \"https://hr.example.com\"]}}"
         )
     );
     assert_eq!(
         text("/.well-known/ii-derivation-origin"),
-        format!("https://{id}.icp0.io")
+        format!("https://{id}.icp.net")
     );
     assert_eq!(
         text("/.well-known/ic-domains"),
@@ -155,6 +155,6 @@ fn documented_config_update_writes_the_three_well_known_files() {
     }
     assert_eq!(
         text("/.well-known/ii-derivation-origin"),
-        format!("https://{id}.icp0.io")
+        format!("https://{id}.icp.net")
     );
 }
