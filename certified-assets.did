@@ -408,12 +408,12 @@ service: (opt InitArgs) -> {
   //   boundary nodes read when registering a custom domain.
   // - `/.well-known/ii-derivation-origin`: the origin its frontends derive
   //   Internet Identity principals for, on one line. That is
-  //   `https://<canister-id>.icp0.io` of the canister whose entry sets
+  //   `https://<canister-id>.icp.net` of the canister whose entry sets
   //   `derivation_origin_canister`, or of this canister if no entry does.
   // - `/.well-known/ii-alternative-origins`: the JSON list of origins that
   //   may derive against this canister, served with
   //   `Access-Control-Allow-Origin: *`. On the derivation origin canister it
-  //   lists every other canister's `https://<canister-id>.icp0.io` and every
+  //   lists every other canister's `https://<canister-id>.icp.net` and every
   //   domain in the payload. With no derivation origin canister, each canister
   //   lists its own domains. On any other canister the list is empty.
   //

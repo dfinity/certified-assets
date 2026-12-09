@@ -135,11 +135,11 @@ A canister finds the entry with its own ID and rewrites three files:
 | File | On the derivation origin canister | On the other canisters |
 |------|-----------------------------------|------------------------|
 | `/.well-known/ic-domains` | Its own `domains`, for [custom domain](#custom-domains) registration. | The same. |
-| `/.well-known/ii-derivation-origin` | Its own `https://<canister-id>.icp0.io`. | The derivation origin canister's `https://<canister-id>.icp0.io`. |
-| `/.well-known/ii-alternative-origins` | Every other canister's `https://<canister-id>.icp0.io`, and every domain in the group. | An empty list. |
+| `/.well-known/ii-derivation-origin` | Its own `https://<canister-id>.icp.net`. | The derivation origin canister's `https://<canister-id>.icp.net`. |
+| `/.well-known/ii-alternative-origins` | Every other canister's `https://<canister-id>.icp.net`, and every domain in the group. | An empty list. |
 
 If no entry is marked as the derivation origin, each canister is its own: it writes
-its own `https://<canister-id>.icp0.io` to `ii-derivation-origin` and its own domains
+its own `https://<canister-id>.icp.net` to `ii-derivation-origin` and its own domains
 to `ii-alternative-origins`.
 
 Your frontend still has to pass the derivation origin to Internet Identity when
