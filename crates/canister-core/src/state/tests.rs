@@ -6973,7 +6973,7 @@ mod config_update {
         assert_eq!(
             origins,
             format!(
-                "{{\"alternativeOrigins\":[\"https://{}.icp0.io\",\"https://{}.icp0.io\",\
+                "{{\"alternativeOrigins\":[\"https://{}.icp.net\",\"https://{}.icp.net\",\
                  \"https://openhr.example\",\"https://hr.example\",\
                  \"https://openteam.example\",\"https://launchpad.example\"]}}",
                 openhr(),
@@ -6982,7 +6982,7 @@ mod config_update {
         );
         assert_eq!(
             derivation_origin,
-            format!("https://{}.icp0.io", launchpad())
+            format!("https://{}.icp.net", launchpad())
         );
         assert_eq!(ic_domains, "launchpad.example\n");
     }
@@ -6994,7 +6994,7 @@ mod config_update {
         assert_eq!(origins, r#"{"alternativeOrigins":[]}"#);
         assert_eq!(
             derivation_origin,
-            format!("https://{}.icp0.io", launchpad())
+            format!("https://{}.icp.net", launchpad())
         );
         assert_eq!(ic_domains, "openhr.example\nhr.example\n");
     }
@@ -7021,7 +7021,7 @@ mod config_update {
                 origins,
                 format!("{{\"alternativeOrigins\":[{own_origins}]}}")
             );
-            assert_eq!(derivation_origin, format!("https://{canister_id}.icp0.io"));
+            assert_eq!(derivation_origin, format!("https://{canister_id}.icp.net"));
             assert_eq!(ic_domains, own_domains);
         }
     }
@@ -7032,7 +7032,7 @@ mod config_update {
         config[2].1.derivation_origin_canister = Some(false);
 
         let (_, derivation_origin, _) = files(openhr(), &config).unwrap();
-        assert_eq!(derivation_origin, format!("https://{}.icp0.io", openhr()));
+        assert_eq!(derivation_origin, format!("https://{}.icp.net", openhr()));
     }
 
     #[test]
@@ -7041,7 +7041,7 @@ mod config_update {
 
         let (origins, derivation_origin, ic_domains) = files(openhr(), &config).unwrap();
         assert_eq!(origins, r#"{"alternativeOrigins":[]}"#);
-        assert_eq!(derivation_origin, format!("https://{}.icp0.io", openhr()));
+        assert_eq!(derivation_origin, format!("https://{}.icp.net", openhr()));
         assert_eq!(ic_domains, "");
     }
 
@@ -7220,7 +7220,7 @@ mod config_update {
         assert!(body(&state, ALTERNATIVE_ORIGINS_KEY).contains("https://openteam.example"));
         assert_eq!(
             body(&state, DERIVATION_ORIGIN_KEY),
-            format!("https://{}.icp0.io", openhr())
+            format!("https://{}.icp.net", openhr())
         );
         assert_eq!(body(&state, IC_DOMAINS_KEY), "openhr.example\nhr.example\n");
 
@@ -7235,7 +7235,7 @@ mod config_update {
         );
         assert_eq!(
             body(&state, DERIVATION_ORIGIN_KEY),
-            format!("https://{}.icp0.io", launchpad())
+            format!("https://{}.icp.net", launchpad())
         );
         assert_eq!(body(&state, IC_DOMAINS_KEY), "openhr.example\n");
     }

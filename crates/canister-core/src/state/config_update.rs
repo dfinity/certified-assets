@@ -27,8 +27,14 @@ pub const MAX_ALTERNATIVE_ORIGINS: usize = 100;
 
 /// The origin a canister is served from when it has no custom domain, and the
 /// form every derivation origin written here takes.
+///
+/// Internet Identity derives the same principals for `icp.net`, `icp0.io` and
+/// `ic0.app`, but attribute bundles certify `implicit:origin` with the spelling
+/// the page sent, and backends compare it to their `frontend_origins` as a
+/// string. `icp.net` is the spelling those backends are told to configure, so
+/// the derivation origin uses it too.
 fn canister_origin(canister_id: Principal) -> String {
-    format!("https://{canister_id}.icp0.io")
+    format!("https://{canister_id}.icp.net")
 }
 
 /// Whether `name` is a hostname as DNS accepts one (RFC 1123): at most 253
@@ -69,10 +75,10 @@ impl State {
     ///
     /// - [`IC_DOMAINS_KEY`]: this canister's own `domains`.
     /// - [`DERIVATION_ORIGIN_KEY`]: the derivation origin canister's
-    ///   `https://<canister-id>.icp0.io`.
+    ///   `https://<canister-id>.icp.net`.
     /// - [`ALTERNATIVE_ORIGINS_KEY`]: who may derive against this canister.
     ///   - On the group's derivation origin: every other canister's
-    ///     `https://<canister-id>.icp0.io`, then every domain of every canister,
+    ///     `https://<canister-id>.icp.net`, then every domain of every canister,
     ///     its own included.
     ///   - On a canister that is its own derivation origin for want of a
     ///     flagged one: its own domains.
