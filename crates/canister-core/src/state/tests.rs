@@ -7094,27 +7094,6 @@ mod config_update {
     }
 
     #[test]
-    fn a_derivation_origin_domain_too_long_with_the_canister_id_is_refused() {
-        // Valid alone, at the limit only with the id and its dot in front.
-        let fits = |len: usize| format!("{}example", "a.".repeat((len - 7) / 2));
-        let id_and_dot = launchpad().to_text().len() + 1;
-        let at_limit = fits(253 - id_and_dot);
-        assert_eq!(at_limit.len(), 253 - id_and_dot);
-
-        let mut config = group();
-        config[2].1.derivation_origin = origin_at(&at_limit);
-        files(openhr(), &config).unwrap();
-
-        let over = format!("a{at_limit}");
-        config[2].1.derivation_origin = origin_at(&over);
-        let err = refused(
-            files(openhr(), &config),
-            ConfigUpdateErrorCode::InvalidDomain,
-        );
-        assert!(err.contains("too long"), "{err}");
-    }
-
-    #[test]
     fn a_derivation_origin_domain_may_repeat_a_group_domain() {
         let mut config = group();
         config[2].1.derivation_origin = origin_at("launchpad.example");
@@ -7168,15 +7147,20 @@ mod config_update {
     }
 
     #[test]
-    fn a_name_that_is_not_a_valid_hostname_is_refused_wherever_it_is() {
-        let long_label = format!("{}.example", "a".repeat(64));
-        let long_name = format!("{}example", "a.".repeat(124));
-        assert_eq!(long_name.len(), 255);
+    fn a_name_that_is_not_a_bare_hostname_is_refused_wherever_it_is() {
         for bad in [
             "",
+            // The mistakes people make.
             "https://openteam.example",
+            "openteam.example/",
+            "openteam.example:443",
+            "openteam.example ",
             "a b",
+            // What would break the files: the JSON, or one name per line.
             "ex\"ample.com",
+            "ex\\ample.com",
+            "example.com\nevil.com",
+            // Not ASCII: a browser reports the punycode form.
             "é.com",
             "under_score.example",
             // Empty labels.
@@ -7184,20 +7168,6 @@ mod config_update {
             "a..example.com",
             ".example.com",
             "example.com.",
-            // A hyphen at either end of a label.
-            "-bad.example.com",
-            "bad-.example.com",
-            // Too long: one label, then the whole name.
-            &long_label,
-            &long_name,
-            // An IPv4 address, not a domain, in any spelling a browser parses.
-            "192.168.0.1",
-            "0x7f000001",
-            "127.0.0x1",
-            "127.0.0.0X1",
-            // A last label a browser takes for a number, and rejects.
-            "app.0xff",
-            "app.0x",
         ] {
             let mut config = group();
             // In another canister's entry: the verdict is the same everywhere.
@@ -7212,22 +7182,21 @@ mod config_update {
     }
 
     #[test]
-    fn names_at_the_length_limits_and_with_inner_hyphens_and_digits_are_accepted() {
-        let label = format!("{}.example", "a".repeat(63));
-        let name = format!("{}example.org", "a.".repeat(121));
-        assert_eq!(name.len(), 253);
+    fn finer_dns_and_url_rules_are_left_to_what_consumes_the_files() {
         let config = vec![entry(
             "openhr",
             openhr(),
             &[
-                &label,
-                &name,
                 "my-app.example",
                 "4chan.example",
                 "xn--bcher-kva.example",
-                // Hex-looking, but not numbers to a browser.
-                "app.0xg",
-                "0xff.example",
+                // Accepted on purpose: none is a mistake anyone makes, and the
+                // boundary nodes and Internet Identity refuse them anyway.
+                &format!("{}.example", "a".repeat(64)),
+                &format!("{}example", "a.".repeat(124)),
+                "-bad.example.com",
+                "192.168.0.1",
+                "127.0.0x1",
             ],
         )];
 
