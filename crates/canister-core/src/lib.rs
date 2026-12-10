@@ -28,8 +28,9 @@ pub use http::{HttpRequest, HttpResponse};
 pub use protection::{IssueTokenArgs, ProtectionStatus, TokenInfo};
 pub use serde_bytes::ByteBuf;
 pub use wire_types::{
-    AssetDetails, CanisterConfig, ChunkId, ConfigUpdateResult, ExecuteOperationsArguments,
-    InitArgs, RedirectRule, StartSyncResult, UploadAssetArguments, UploadChunksArguments, Version,
+    AssetDetails, CanisterConfig, ChunkId, ConfigUpdateError, ConfigUpdateErrorCode,
+    ConfigUpdateResult, DerivationOrigin, ExecuteOperationsArguments, InitArgs, RedirectRule,
+    StartSyncResult, UploadAssetArguments, UploadChunksArguments, Version,
 };
 
 thread_local! {
@@ -189,14 +190,16 @@ pub async fn execute_operations(arg: ExecuteOperationsArguments) -> Option<ByteB
 pub async fn upload_assets(assets: Vec<UploadAssetArguments>) -> ByteBuf {
     try_upload_assets(assets)
         .await
-        .unwrap_or_else(|msg| trap(&msg))
+        .unwrap_or_else(|refusal| trap(refusal.message()))
 }
 
 /// [`upload_assets`], except that an upload refused before anything changed
 /// (see [`State::begin_upload_assets`]) is returned as an `Err` instead of
 /// trapping. A failure after that still traps: the sync lock is held by then,
 /// and only a trap rolls it back.
-async fn try_upload_assets(assets: Vec<UploadAssetArguments>) -> Result<ByteBuf, String> {
+async fn try_upload_assets(
+    assets: Vec<UploadAssetArguments>,
+) -> Result<ByteBuf, state::UploadRefusal> {
     let system_context = SystemContext::new();
     let caller = msg_caller();
 
@@ -210,7 +213,7 @@ async fn try_upload_assets(assets: Vec<UploadAssetArguments>) -> Result<ByteBuf,
             .unwrap_or_else(|msg| trap(&msg));
         // Every asset is written and published; `with_state_mut` sets
         // `certified_data` before the first yield.
-        Ok::<_, String>((call, hashing))
+        Ok::<_, state::UploadRefusal>((call, hashing))
     })?;
 
     // Only the state-hash recompute is left, which changes nothing served, so
@@ -250,13 +253,13 @@ pub async fn upload_asset(arg: UploadAssetArguments) -> ByteBuf {
 /// Named for the event, not the action, because further reactions are expected
 /// to be added here.
 pub async fn on_config_update(config: Vec<(String, CanisterConfig)>) -> ConfigUpdateResult {
-    let uploaded = match State::config_update_uploads(ic_cdk::api::canister_self(), &config) {
-        Ok(assets) => try_upload_assets(assets).await,
-        Err(msg) => Err(msg),
+    let assets = match State::config_update_uploads(ic_cdk::api::canister_self(), &config) {
+        Ok(assets) => assets,
+        Err(error) => return ConfigUpdateResult::Err(error),
     };
-    match uploaded {
+    match try_upload_assets(assets).await {
         Ok(_) => ConfigUpdateResult::Ok,
-        Err(msg) => ConfigUpdateResult::Err(msg),
+        Err(refusal) => ConfigUpdateResult::Err(refusal.into()),
     }
 }
 

@@ -61,6 +61,8 @@ mod serving;
 mod sync;
 mod upgrade;
 
+pub(crate) use sync::UploadRefusal;
+
 #[cfg(test)]
 mod tests;
 

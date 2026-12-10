@@ -314,17 +314,61 @@ pub struct CanisterConfig {
     /// Custom domain names the canister is served from, as bare hostnames
     /// (`example.com`, no `https://`). The canister writes them in lowercase.
     pub domains: Vec<String>,
-    /// `Some(true)` on the one canister whose origin every canister in the
-    /// group derives Internet Identity principals for. Absent means `false`.
-    pub derivation_origin_canister: Option<bool>,
+    /// Present on the one canister whose origin every canister in the group
+    /// derives Internet Identity principals for. Absent on the others.
+    pub derivation_origin: Option<DerivationOrigin>,
 }
 
-/// What the `on_config_update` endpoint returns: `Err` carries the reason the
-/// update was refused, in which case nothing was written.
+/// Marks a [`CanisterConfig`] as the group's derivation origin, which is
+/// `https://<canister-id>.<domain>`.
+#[derive(Clone, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
+pub struct DerivationOrigin {
+    /// The domain the canister's id is a subdomain of in the derivation
+    /// origin, as a bare hostname (`icp0.io`, no `https://`). Absent means
+    /// `icp.net`. The canister writes it in lowercase.
+    pub domain: Option<String>,
+}
+
+/// What the `on_config_update` endpoint returns: `Err` carries why the update
+/// was refused, in which case nothing was written.
 #[derive(Clone, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
 pub enum ConfigUpdateResult {
     Ok,
-    Err(String),
+    Err(ConfigUpdateError),
+}
+
+/// Why an `on_config_update` was refused: a code to act on and a message for
+/// people.
+#[derive(Clone, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
+pub struct ConfigUpdateError {
+    pub code: ConfigUpdateErrorCode,
+    pub message: String,
+}
+
+/// The kind of refusal a [`ConfigUpdateError`] reports. The payload ones are
+/// given by every canister the payload is sent to; the others depend on the
+/// state of the one canister that gave them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
+pub enum ConfigUpdateErrorCode {
+    /// No entry carries the receiving canister's id.
+    NoEntryForCanister,
+    /// Two entries carry the same canister id.
+    DuplicateCanister,
+    /// A domain, or a derivation origin's domain, is not a bare hostname.
+    InvalidDomain,
+    /// A domain appears twice in the payload, ignoring case.
+    DuplicateDomain,
+    /// More than one entry is marked as the derivation origin.
+    MultipleDerivationOrigins,
+    /// A derivation origin would have to list more alternative origins than
+    /// Internet Identity accepts.
+    TooManyAlternativeOrigins,
+    /// The canister deploys by proposal, where direct uploads are disabled.
+    ByProposalMode,
+    /// A sync or another upload is in progress; retry once it finishes.
+    SyncInProgress,
+    /// The write was refused for another reason, given in the message.
+    UploadRefused,
 }
 
 /// One encoding of an asset, as the `get_asset_details` query reports it.

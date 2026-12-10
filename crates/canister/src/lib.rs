@@ -159,8 +159,8 @@ async fn upload_assets(assets: Vec<UploadAssetArguments>) -> ByteBuf {
 // origin. The same payload goes unchanged to every canister it names; each
 // rewrites its own `/.well-known/ii-alternative-origins`,
 // `/.well-known/ii-derivation-origin` and `/.well-known/ic-domains` from it,
-// in one `upload_assets`, so the same caveats apply. Returns `Err` with the
-// reason, having written nothing, for a payload it cannot act on.
+// in one `upload_assets`, so the same caveats apply. Returns `Err` with a code
+// and a message, having written nothing, for a payload it cannot act on.
 #[update(guard = "guard_can_sync")]
 async fn on_config_update(config: Vec<(String, CanisterConfig)>) -> ConfigUpdateResult {
     canister_core::on_config_update(config).await
@@ -282,6 +282,7 @@ fn candid_interface_compatibility() {
 #[test]
 fn on_config_update_argument_decodes_from_its_candid_text_form() {
     use candid_parser::utils::CandidSource;
+    use canister_core::DerivationOrigin;
     use std::path::PathBuf;
 
     let did = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
@@ -300,7 +301,7 @@ fn on_config_update_argument_decodes_from_its_candid_text_form() {
           record { "launchpad"; record {
             canister_id = principal "uzt4z-lp777-77774-qaabq-cai";
             domains = vec {};
-            derivation_origin_canister = opt true;
+            derivation_origin = opt record { domain = opt "icp0.io" };
           } };
         })"#,
     )
@@ -320,7 +321,7 @@ fn on_config_update_argument_decodes_from_its_candid_text_form() {
                         "openhr.example.com".to_string(),
                         "hr.example.com".to_string()
                     ],
-                    derivation_origin_canister: None,
+                    derivation_origin: None,
                 }
             ),
             (
@@ -328,7 +329,9 @@ fn on_config_update_argument_decodes_from_its_candid_text_form() {
                 CanisterConfig {
                     canister_id: Principal::from_text("uzt4z-lp777-77774-qaabq-cai").unwrap(),
                     domains: vec![],
-                    derivation_origin_canister: Some(true),
+                    derivation_origin: Some(DerivationOrigin {
+                        domain: Some("icp0.io".to_string()),
+                    }),
                 }
             ),
         ]

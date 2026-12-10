@@ -201,9 +201,16 @@ type CanisterConfig = record {
   // Custom domain names the canister is served from, as bare hostnames
   // (`example.com`, no `https://`). Written to the files in lowercase.
   domains: vec text;
-  // `opt true` on the one canister whose origin every canister in the group
-  // derives Internet Identity principals for. `null` means `false`.
-  derivation_origin_canister: opt bool;
+  // Set on the one canister whose origin every canister in the group derives
+  // Internet Identity principals for. `null` on the others.
+  derivation_origin: opt DerivationOrigin;
+};
+
+// Marks the group's derivation origin, `https://<canister-id>.<domain>`.
+type DerivationOrigin = record {
+  // The domain under which the canister id is the derivation origin, as a
+  // bare hostname (`icp0.io`, no `https://`). `null` means `icp.net`.
+  domain: opt text;
 };
 
 // The configuration of a group of canisters, as a map from a name for each
@@ -212,10 +219,39 @@ type CanisterConfig = record {
 // entry carrying its own id.
 type ConfigUpdate = vec record { text; CanisterConfig };
 
-// `Err` carries the reason the update was refused; nothing was written.
+// `Err` carries why the update was refused; nothing was written.
 type ConfigUpdateResult = variant {
   Ok;
-  Err: text;
+  Err: ConfigUpdateError;
+};
+
+// A code to act on, and a message for people.
+type ConfigUpdateError = record {
+  code: ConfigUpdateErrorCode;
+  message: text;
+};
+
+// Every canister a payload is sent to gives the same payload codes; the last
+// three depend on the state of the canister that gave them.
+type ConfigUpdateErrorCode = variant {
+  // No entry carries the receiving canister's id.
+  NoEntryForCanister;
+  // Two entries carry the same canister id.
+  DuplicateCanister;
+  // A domain, or the derivation origin's `domain`, is not a bare hostname.
+  InvalidDomain;
+  // A domain appears twice in the payload, ignoring case.
+  DuplicateDomain;
+  // More than one entry sets `derivation_origin`.
+  MultipleDerivationOrigins;
+  // An `ii-alternative-origins` file would list more than 100 origins.
+  TooManyAlternativeOrigins;
+  // The canister deploys by proposal, where direct uploads are disabled.
+  ByProposalMode;
+  // A sync or another upload is in progress; retry once it finishes.
+  SyncInProgress;
+  // The write was refused for another reason, given in the message.
+  UploadRefused;
 };
 
 // ───────── Access protection ─────────
@@ -408,8 +444,9 @@ service: (opt InitArgs) -> {
   //   boundary nodes read when registering a custom domain.
   // - `/.well-known/ii-derivation-origin`: the origin its frontends derive
   //   Internet Identity principals for, on one line. That is
-  //   `https://<canister-id>.icp.net` of the canister whose entry sets
-  //   `derivation_origin_canister`, or of this canister if no entry does.
+  //   `https://<canister-id>.<domain>` of the canister whose entry sets
+  //   `derivation_origin` (`domain` defaulting to `icp.net`), or this
+  //   canister's `https://<canister-id>.icp.net` if no entry does.
   // - `/.well-known/ii-alternative-origins`: the JSON list of origins that
   //   may derive against this canister, served with
   //   `Access-Control-Allow-Origin: *`. On the derivation origin canister it
@@ -417,10 +454,11 @@ service: (opt InitArgs) -> {
   //   domain in the payload. With no derivation origin canister, each canister
   //   lists its own domains. On any other canister the list is empty.
   //
-  // Returns `Err` and writes nothing if the payload has no entry for this
-  // canister, lists a canister id or a domain twice, marks more than one
-  // derivation origin canister, contains a name that is not a valid hostname,
-  // or would put more than 100 origins (Internet Identity's limit) in one
+  // Returns `Err`, with one of the `ConfigUpdateErrorCode`s and a message,
+  // and writes nothing if the payload has no entry for this canister, lists a
+  // canister id or a domain twice, marks more than one derivation origin
+  // canister, contains a name that is not a valid hostname, or would put more
+  // than 100 origins (Internet Identity's limit) in one
   // `ii-alternative-origins` file. The whole payload is checked, so every
   // canister it is sent to reaches the same verdict.
   //

@@ -23,6 +23,36 @@ use wire_types::{
     UploadAssetArguments, UploadChunksArguments,
 };
 
+/// Why [`State::begin_upload_assets`] refused an upload, with the message to
+/// report. Nothing has changed when it is returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UploadRefusal {
+    /// The canister deploys by proposal, where direct uploads are disabled.
+    ByProposalMode(String),
+    /// A sync or another upload holds the lock.
+    SyncInProgress(String),
+    /// Anything else: an invalid batch, or unfinished re-certification work.
+    Other(String),
+}
+
+impl UploadRefusal {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::ByProposalMode(m) | Self::SyncInProgress(m) | Self::Other(m) => m,
+        }
+    }
+}
+
+impl From<UploadRefusal> for String {
+    fn from(refusal: UploadRefusal) -> Self {
+        match refusal {
+            UploadRefusal::ByProposalMode(m)
+            | UploadRefusal::SyncInProgress(m)
+            | UploadRefusal::Other(m) => m,
+        }
+    }
+}
+
 impl State {
     /// Begins a sync, returning a fresh session id.
     ///
@@ -169,25 +199,28 @@ impl State {
         owner: Principal,
         assets: Vec<UploadAssetArguments>,
         system_context: &SystemContext,
-    ) -> Result<ExecuteOperationsArguments, String> {
+    ) -> Result<ExecuteOperationsArguments, UploadRefusal> {
         if self.governance_enabled() {
-            return Err(
+            return Err(UploadRefusal::ByProposalMode(
                 "uploading assets directly is disabled in by-proposal mode: add the \
                  files to the project and deploy them through a proposal"
                     .to_string(),
-            );
+            ));
         }
         let mut keys = BTreeSet::new();
         for asset in &assets {
             if !asset.key.starts_with('/') {
-                return Err(format!("asset key must start with '/': {:?}", asset.key));
+                return Err(UploadRefusal::Other(format!(
+                    "asset key must start with '/': {:?}",
+                    asset.key
+                )));
             }
             // Two writes to one key in a single call have no meaningful order.
             if !keys.insert(asset.key.as_str()) {
-                return Err(format!(
+                return Err(UploadRefusal::Other(format!(
                     "asset key is listed more than once: {:?}",
                     asset.key
-                ));
+                )));
             }
             // A 404/410 page is served only from a single chunk; a bigger one
             // would silently give way to the built-in 404. A sync refuses the
@@ -199,13 +232,13 @@ impl State {
                     .iter()
                     .find(|r| matches!(r.status, 404 | 410) && r.to == asset.key)
             {
-                return Err(format!(
+                return Err(UploadRefusal::Other(format!(
                     "{} is served as a {} error page, which must fit in one chunk \
                      ({MAX_CHUNK_SIZE} bytes), but this upload is {} bytes",
                     asset.key,
                     rule.status,
                     asset.content.len()
-                ));
+                )));
             }
         }
         if let Some(active) = &self.sync_session {
@@ -213,10 +246,10 @@ impl State {
                 .current_timestamp_ns
                 .saturating_sub(active.last_activity_ns);
             if idle < SYNC_IDLE_TIMEOUT_NANOS {
-                return Err(format!(
+                return Err(UploadRefusal::SyncInProgress(format!(
                     "{} is in progress; retry once it finishes",
                     active.describe()
-                ));
+                )));
             }
         }
         // The whole upload, re-certification included, runs in this call's
@@ -225,11 +258,11 @@ impl State {
         // a toggle's leftover work alone exceeds one message, and the upload
         // would trap until someone finished it.
         if self.certifier.has_unfinished_job() {
-            return Err(
+            return Err(UploadRefusal::Other(
                 "an earlier re-certification was left unfinished; call refresh_env \
                  (or deploy) to finish it, then retry"
                     .to_string(),
-            );
+            ));
         }
 
         let session_id = match self.start_sync(owner, system_context) {
@@ -238,9 +271,9 @@ impl State {
             // prepared batch outside governance mode), but `Busy` is the one
             // outcome that must never be mistaken for a lock.
             StartSyncResult::Busy { owner, .. } => {
-                return Err(format!(
+                return Err(UploadRefusal::SyncInProgress(format!(
                     "a sync by {owner} is in progress; retry once it finishes"
-                ));
+                )));
             }
         };
 

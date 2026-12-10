@@ -7,7 +7,8 @@ use e2e::{
 };
 use reqwest::StatusCode;
 use std::fs;
-use wire_types::ConfigUpdateResult;
+use std::path::Path;
+use wire_types::{ConfigUpdateErrorCode, ConfigUpdateResult};
 
 const ORIGINS: &str = "/.well-known/ii-alternative-origins";
 const BANNER: &str = "/uploads/banner.txt";
@@ -106,11 +107,16 @@ fn documented_config_update_writes_the_three_well_known_files() {
     );
     let (method, args) = &calls[0];
     assert!(args.contains(DOCUMENTED_ID), "{args}");
-    // The reply is decoded here, not read from the CLI's text: the wasm the
-    // tests deploy carries no interface, so the CLI can't name the variant.
+    // The wasm the tests deploy carries no interface, unlike a release build,
+    // so the CLI is handed the committed one: it types the documented
+    // arguments the way it does for a reader, where an omitted `opt` field
+    // reads as `null`. The reply is decoded here all the same, as raw bytes.
+    let did = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../certified-assets.did");
     let send = |args: &str| -> ConfigUpdateResult {
         let output = icp_cmd(project)
             .args(["canister", "call", "frontend", method, args, "-o", "hex"])
+            .arg("--candid")
+            .arg(&did)
             .assert()
             .success()
             .get_output()
@@ -148,8 +154,13 @@ fn documented_config_update_writes_the_three_well_known_files() {
     // The unchanged documented call names two other canisters: refused, with
     // the reason in the reply and the files as they were.
     match send(args) {
-        ConfigUpdateResult::Err(reason) => {
-            assert!(reason.contains("no entry for this canister"), "{reason}")
+        ConfigUpdateResult::Err(error) => {
+            assert_eq!(
+                error.code,
+                ConfigUpdateErrorCode::NoEntryForCanister,
+                "{}",
+                error.message
+            )
         }
         ConfigUpdateResult::Ok => panic!("a payload not naming the canister was accepted"),
     }
