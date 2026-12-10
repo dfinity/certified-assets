@@ -51,9 +51,9 @@ fn refusal(code: ConfigUpdateErrorCode, message: impl Into<String>) -> ConfigUpd
 
 /// Whether `name` is a hostname as DNS accepts one (RFC 1123): at most 253
 /// characters, in dot-separated labels of 1 to 63 letters, digits and hyphens
-/// that neither start nor end with a hyphen. A name whose last label is all
-/// digits is refused too, since a browser reads it as an IPv4 address, not a
-/// domain.
+/// that neither start nor end with a hyphen. A name whose last label is a
+/// number is refused too (see [`is_numeric_label`]), since a browser reads it
+/// as an IPv4 address, not a domain, or rejects it.
 ///
 /// Written out here instead of taken from a crate: the rule is a few lines,
 /// and every dependency of the canister is code its controllers have to trust.
@@ -66,10 +66,22 @@ fn is_hostname(name: &str) -> bool {
     };
     name.len() <= 253
         && name.split('.').all(label_ok)
-        && !name
-            .rsplit('.')
-            .next()
-            .is_some_and(|tld| tld.chars().all(|c| c.is_ascii_digit()))
+        && !name.rsplit('.').next().is_some_and(is_numeric_label)
+}
+
+/// Whether a browser reads `label`, as a host's last label, as a number: all
+/// decimal digits, or `0x` (any case) followed by hex digits, none included.
+/// This is the URL Standard's "ends in a number" check: such a host is parsed
+/// as an IPv4 address (`127.0.0x1` becomes `127.0.0.1`) or is no valid URL at
+/// all (`app.0xff`), so the origin a browser reports never matches the name.
+fn is_numeric_label(label: &str) -> bool {
+    let hex = label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"));
+    match hex {
+        Some(digits) => digits.chars().all(|c| c.is_ascii_hexdigit()),
+        None => !label.is_empty() && label.chars().all(|c| c.is_ascii_digit()),
+    }
 }
 
 /// The code an upload refused before it started is reported with, when it is
@@ -170,9 +182,24 @@ impl State {
                 .derivation_origin
                 .as_ref()
                 .and_then(|o| o.domain.as_deref())
-                && !is_hostname(domain)
             {
-                return Err(invalid(domain));
+                if !is_hostname(domain) {
+                    return Err(invalid(domain));
+                }
+                // The origin's host is the domain with the canister id in
+                // front, which has to be a hostname too: a `domain` near the
+                // length limit is valid alone but not with the id.
+                let host = format!("{}.{domain}", entry.canister_id);
+                if !is_hostname(&host) {
+                    return Err(refusal(
+                        ConfigUpdateErrorCode::InvalidDomain,
+                        format!(
+                            "derivation origin domain {domain:?} for {name:?} is too \
+                             long: with the canister id in front, {host:?} is not a \
+                             valid hostname (at most 253 characters)"
+                        ),
+                    ));
+                }
             }
             let mut entry = entry.clone();
             entry

@@ -7094,6 +7094,27 @@ mod config_update {
     }
 
     #[test]
+    fn a_derivation_origin_domain_too_long_with_the_canister_id_is_refused() {
+        // Valid alone, at the limit only with the id and its dot in front.
+        let fits = |len: usize| format!("{}example", "a.".repeat((len - 7) / 2));
+        let id_and_dot = launchpad().to_text().len() + 1;
+        let at_limit = fits(253 - id_and_dot);
+        assert_eq!(at_limit.len(), 253 - id_and_dot);
+
+        let mut config = group();
+        config[2].1.derivation_origin = origin_at(&at_limit);
+        files(openhr(), &config).unwrap();
+
+        let over = format!("a{at_limit}");
+        config[2].1.derivation_origin = origin_at(&over);
+        let err = refused(
+            files(openhr(), &config),
+            ConfigUpdateErrorCode::InvalidDomain,
+        );
+        assert!(err.contains("too long"), "{err}");
+    }
+
+    #[test]
     fn a_derivation_origin_domain_may_repeat_a_group_domain() {
         let mut config = group();
         config[2].1.derivation_origin = origin_at("launchpad.example");
@@ -7169,8 +7190,14 @@ mod config_update {
             // Too long: one label, then the whole name.
             &long_label,
             &long_name,
-            // An IPv4 address, not a domain.
+            // An IPv4 address, not a domain, in any spelling a browser parses.
             "192.168.0.1",
+            "0x7f000001",
+            "127.0.0x1",
+            "127.0.0.0X1",
+            // A last label a browser takes for a number, and rejects.
+            "app.0xff",
+            "app.0x",
         ] {
             let mut config = group();
             // In another canister's entry: the verdict is the same everywhere.
@@ -7198,6 +7225,9 @@ mod config_update {
                 "my-app.example",
                 "4chan.example",
                 "xn--bcher-kva.example",
+                // Hex-looking, but not numbers to a browser.
+                "app.0xg",
+                "0xff.example",
             ],
         )];
 
