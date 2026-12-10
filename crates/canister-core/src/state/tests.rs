@@ -6884,7 +6884,7 @@ mod config_update {
     use crate::state::config_update::{
         ALTERNATIVE_ORIGINS_KEY, DERIVATION_ORIGIN_KEY, IC_DOMAINS_KEY, MAX_ALTERNATIVE_ORIGINS,
     };
-    use wire_types::CanisterConfig;
+    use wire_types::{CanisterConfig, ConfigUpdateError, ConfigUpdateErrorCode, DerivationOrigin};
 
     /// This canister, the one receiving the payload.
     fn openhr() -> Principal {
@@ -6905,14 +6905,37 @@ mod config_update {
             CanisterConfig {
                 canister_id,
                 domains: domains.iter().map(|d| d.to_string()).collect(),
-                derivation_origin_canister: None,
+                derivation_origin: None,
             },
         )
     }
 
+    /// Marks an entry as the derivation origin, at `icp.net`.
+    fn origin() -> Option<DerivationOrigin> {
+        Some(DerivationOrigin { domain: None })
+    }
+
+    /// Marks an entry as the derivation origin, at `domain`.
+    fn origin_at(domain: &str) -> Option<DerivationOrigin> {
+        Some(DerivationOrigin {
+            domain: Some(domain.to_string()),
+        })
+    }
+
     fn derivation_origin(mut entry: (String, CanisterConfig)) -> (String, CanisterConfig) {
-        entry.1.derivation_origin_canister = Some(true);
+        entry.1.derivation_origin = origin();
         entry
+    }
+
+    /// Asserts that `result` was refused with `code`, and returns the message.
+    #[track_caller]
+    fn refused<T: std::fmt::Debug>(
+        result: Result<T, ConfigUpdateError>,
+        code: ConfigUpdateErrorCode,
+    ) -> String {
+        let err = result.unwrap_err();
+        assert_eq!(err.code, code, "{}", err.message);
+        err.message
     }
 
     /// The three-canister group with `launchpad` as its derivation origin.
@@ -6934,7 +6957,7 @@ mod config_update {
     fn files(
         canister_id: Principal,
         config: &[(String, CanisterConfig)],
-    ) -> Result<(String, String, String), String> {
+    ) -> Result<(String, String, String), ConfigUpdateError> {
         let uploads = State::config_update_uploads(canister_id, config)?;
         let keys: Vec<&str> = uploads.iter().map(|u| u.key.as_str()).collect();
         assert_eq!(
@@ -6954,9 +6977,15 @@ mod config_update {
         state: &mut State,
         config: &[(String, CanisterConfig)],
         ctx: &SystemContext,
-    ) -> Result<[u8; 32], String> {
+    ) -> Result<[u8; 32], ConfigUpdateError> {
         let assets = State::config_update_uploads(openhr(), config)?;
-        upload_assets(state, assets, ctx)
+        let call = state.begin_upload_assets(some_principal(), assets, ctx)?;
+        let hashing = state.apply_upload_operations(&call, ctx).unwrap();
+        let hash = run_computation_from(hashing, |progress| {
+            state.execute_operations(&call, progress, ctx)
+        })
+        .unwrap();
+        Ok(hash.expect("an upload is a final call, so it returns the hash"))
     }
 
     fn body(state: &State, key: &str) -> String {
@@ -7002,7 +7031,7 @@ mod config_update {
     #[test]
     fn without_a_derivation_origin_canister_each_canister_is_its_own() {
         let mut config = group();
-        config[2].1.derivation_origin_canister = None;
+        config[2].1.derivation_origin = None;
 
         for (canister_id, own_origins, own_domains) in [
             (
@@ -7027,12 +7056,49 @@ mod config_update {
     }
 
     #[test]
-    fn an_explicit_false_is_not_a_derivation_origin() {
+    fn a_derivation_origin_can_be_at_another_domain() {
         let mut config = group();
-        config[2].1.derivation_origin_canister = Some(false);
+        config[2].1.derivation_origin = origin_at("ICP0.io");
 
-        let (_, derivation_origin, _) = files(openhr(), &config).unwrap();
-        assert_eq!(derivation_origin, format!("https://{}.icp.net", openhr()));
+        // Every canister points at it, in lowercase...
+        for canister_id in [openhr(), launchpad()] {
+            let (_, derivation_origin, _) = files(canister_id, &config).unwrap();
+            assert_eq!(
+                derivation_origin,
+                format!("https://{}.icp0.io", launchpad())
+            );
+        }
+        // ...while the origins it lists stay at `icp.net`, and the domain is
+        // not one of the group's.
+        let (origins, _, ic_domains) = files(launchpad(), &config).unwrap();
+        assert!(
+            origins.contains(&format!("\"https://{}.icp.net\"", openhr())),
+            "{origins}"
+        );
+        assert!(!origins.contains("icp0.io"), "{origins}");
+        assert_eq!(ic_domains, "launchpad.example\n");
+    }
+
+    #[test]
+    fn a_derivation_origin_domain_that_is_not_a_hostname_is_refused() {
+        for bad in ["", "https://icp0.io", "icp0.io.", "a b"] {
+            let mut config = group();
+            config[2].1.derivation_origin = origin_at(bad);
+
+            let err = refused(
+                files(openhr(), &config),
+                ConfigUpdateErrorCode::InvalidDomain,
+            );
+            assert!(err.contains("invalid domain name"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_derivation_origin_domain_may_repeat_a_group_domain() {
+        let mut config = group();
+        config[2].1.derivation_origin = origin_at("launchpad.example");
+
+        files(openhr(), &config).unwrap();
     }
 
     #[test]
@@ -7049,7 +7115,10 @@ mod config_update {
     fn a_payload_that_does_not_name_this_canister_is_refused() {
         let config = vec![entry("openteam", openteam(), &["openteam.example"])];
 
-        let err = files(openhr(), &config).unwrap_err();
+        let err = refused(
+            files(openhr(), &config),
+            ConfigUpdateErrorCode::NoEntryForCanister,
+        );
         assert!(err.contains("no entry for this canister"), "{err}");
     }
 
@@ -7058,16 +7127,22 @@ mod config_update {
         let mut config = group();
         config.push(entry("openteam-again", openteam(), &[]));
 
-        let err = files(openhr(), &config).unwrap_err();
+        let err = refused(
+            files(openhr(), &config),
+            ConfigUpdateErrorCode::DuplicateCanister,
+        );
         assert!(err.contains("listed more than once"), "{err}");
     }
 
     #[test]
     fn two_derivation_origin_canisters_are_refused() {
         let mut config = group();
-        config[1].1.derivation_origin_canister = Some(true);
+        config[1].1.derivation_origin = origin();
 
-        let err = files(openhr(), &config).unwrap_err();
+        let err = refused(
+            files(openhr(), &config),
+            ConfigUpdateErrorCode::MultipleDerivationOrigins,
+        );
         assert!(err.contains("more than one canister"), "{err}");
     }
 
@@ -7101,7 +7176,10 @@ mod config_update {
             // In another canister's entry: the verdict is the same everywhere.
             config[1].1.domains = vec![bad.to_string()];
 
-            let err = files(openhr(), &config).unwrap_err();
+            let err = refused(
+                files(openhr(), &config),
+                ConfigUpdateErrorCode::InvalidDomain,
+            );
             assert!(err.contains("invalid domain name"), "{bad:?}: {err}");
         }
     }
@@ -7142,7 +7220,7 @@ mod config_update {
         assert_eq!(ic_domains, "launchpad.example\n");
 
         // And on a canister that is its own derivation origin.
-        config[2].1.derivation_origin_canister = None;
+        config[2].1.derivation_origin = None;
         let (origins, _, ic_domains) = files(openhr(), &config).unwrap();
         assert_eq!(
             origins,
@@ -7156,7 +7234,10 @@ mod config_update {
         let mut config = group();
         config[1].1.domains = vec!["OpenHR.example".to_string()];
 
-        let err = files(openhr(), &config).unwrap_err();
+        let err = refused(
+            files(openhr(), &config),
+            ConfigUpdateErrorCode::DuplicateDomain,
+        );
         assert!(err.contains("listed more than once"), "{err}");
     }
 
@@ -7173,7 +7254,10 @@ mod config_update {
             assert!(files(canister_id, &at_limit(0)).is_ok());
             // Refused on every canister, not only on the one that would have
             // to serve the list.
-            let err = files(canister_id, &at_limit(1)).unwrap_err();
+            let err = refused(
+                files(canister_id, &at_limit(1)),
+                ConfigUpdateErrorCode::TooManyAlternativeOrigins,
+            );
             assert!(err.contains("101 alternative origins"), "{err}");
             assert!(err.contains(&launchpad().to_string()), "{err}");
         }
@@ -7191,7 +7275,10 @@ mod config_update {
         };
 
         assert!(files(openhr(), &config(MAX_ALTERNATIVE_ORIGINS)).is_ok());
-        let err = files(openhr(), &config(MAX_ALTERNATIVE_ORIGINS + 1)).unwrap_err();
+        let err = refused(
+            files(openhr(), &config(MAX_ALTERNATIVE_ORIGINS + 1)),
+            ConfigUpdateErrorCode::TooManyAlternativeOrigins,
+        );
         assert!(err.contains("101 alternative origins"), "{err}");
     }
 
@@ -7202,8 +7289,8 @@ mod config_update {
 
         // First as the group's derivation origin...
         let mut config = group();
-        config[2].1.derivation_origin_canister = None;
-        config[0].1.derivation_origin_canister = Some(true);
+        config[2].1.derivation_origin = None;
+        config[0].1.derivation_origin = origin();
         let hash = update(&mut state, &config, &ctx).unwrap();
         assert_eq!(state.cached_state_hash(), hash);
 
@@ -7266,9 +7353,25 @@ mod config_update {
 
         let mut config = group();
         config[0].1.domains = vec!["new.example".to_string()];
-        let err = update(&mut state, &config, &ctx).unwrap_err();
+        let err = refused(
+            update(&mut state, &config, &ctx),
+            ConfigUpdateErrorCode::SyncInProgress,
+        );
 
         assert!(err.contains("in progress"), "{err}");
         assert_eq!(body(&state, IC_DOMAINS_KEY), "openhr.example\nhr.example\n");
+    }
+
+    #[test]
+    fn an_update_in_by_proposal_mode_is_refused_with_its_own_code() {
+        let mut state = State::default();
+        let ctx = mock_system_context();
+        state.set_governance_approver(Some(launchpad())).unwrap();
+
+        let err = refused(
+            update(&mut state, &group(), &ctx),
+            ConfigUpdateErrorCode::ByProposalMode,
+        );
+        assert!(err.contains("by-proposal mode"), "{err}");
     }
 }
