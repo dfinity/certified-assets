@@ -8,7 +8,7 @@ use e2e::{
 use reqwest::StatusCode;
 use std::fs;
 use std::path::Path;
-use wire_types::{ConfigUpdateErrorCode, ConfigUpdateResult};
+use wire_types::{ConfigUpdateResult, ErrorCode};
 
 const ORIGINS: &str = "/.well-known/ii-alternative-origins";
 const BANNER: &str = "/uploads/banner.txt";
@@ -157,7 +157,7 @@ fn documented_config_update_writes_the_three_well_known_files() {
         ConfigUpdateResult::Err(error) => {
             assert_eq!(
                 error.code,
-                ConfigUpdateErrorCode::NoEntryForCanister,
+                ErrorCode::NoEntryForCanister.as_str(),
                 "{}",
                 error.message
             )

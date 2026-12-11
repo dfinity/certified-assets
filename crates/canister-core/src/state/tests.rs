@@ -6884,7 +6884,7 @@ mod config_update {
     use crate::state::config_update::{
         ALTERNATIVE_ORIGINS_KEY, DERIVATION_ORIGIN_KEY, IC_DOMAINS_KEY, MAX_ALTERNATIVE_ORIGINS,
     };
-    use wire_types::{CanisterConfig, ConfigUpdateError, ConfigUpdateErrorCode, DerivationOrigin};
+    use wire_types::{CanisterConfig, ConfigUpdateError, DerivationOrigin, ErrorCode};
 
     /// This canister, the one receiving the payload.
     fn openhr() -> Principal {
@@ -6931,10 +6931,10 @@ mod config_update {
     #[track_caller]
     fn refused<T: std::fmt::Debug>(
         result: Result<T, ConfigUpdateError>,
-        code: ConfigUpdateErrorCode,
+        code: ErrorCode,
     ) -> String {
         let err = result.unwrap_err();
-        assert_eq!(err.code, code, "{}", err.message);
+        assert_eq!(err.code, code.as_str(), "{}", err.message);
         err.message
     }
 
@@ -7085,10 +7085,7 @@ mod config_update {
             let mut config = group();
             config[2].1.derivation_origin = origin_at(bad);
 
-            let err = refused(
-                files(openhr(), &config),
-                ConfigUpdateErrorCode::InvalidDomain,
-            );
+            let err = refused(files(openhr(), &config), ErrorCode::InvalidDomain);
             assert!(err.contains("invalid domain name"), "{bad:?}: {err}");
         }
     }
@@ -7115,10 +7112,7 @@ mod config_update {
     fn a_payload_that_does_not_name_this_canister_is_refused() {
         let config = vec![entry("openteam", openteam(), &["openteam.example"])];
 
-        let err = refused(
-            files(openhr(), &config),
-            ConfigUpdateErrorCode::NoEntryForCanister,
-        );
+        let err = refused(files(openhr(), &config), ErrorCode::NoEntryForCanister);
         assert!(err.contains("no entry for this canister"), "{err}");
     }
 
@@ -7127,10 +7121,7 @@ mod config_update {
         let mut config = group();
         config.push(entry("openteam-again", openteam(), &[]));
 
-        let err = refused(
-            files(openhr(), &config),
-            ConfigUpdateErrorCode::DuplicateCanister,
-        );
+        let err = refused(files(openhr(), &config), ErrorCode::DuplicateCanister);
         assert!(err.contains("listed more than once"), "{err}");
     }
 
@@ -7141,7 +7132,7 @@ mod config_update {
 
         let err = refused(
             files(openhr(), &config),
-            ConfigUpdateErrorCode::MultipleDerivationOrigins,
+            ErrorCode::MultipleDerivationOrigins,
         );
         assert!(err.contains("more than one canister"), "{err}");
     }
@@ -7173,10 +7164,7 @@ mod config_update {
             // In another canister's entry: the verdict is the same everywhere.
             config[1].1.domains = vec![bad.to_string()];
 
-            let err = refused(
-                files(openhr(), &config),
-                ConfigUpdateErrorCode::InvalidDomain,
-            );
+            let err = refused(files(openhr(), &config), ErrorCode::InvalidDomain);
             assert!(err.contains("invalid domain name"), "{bad:?}: {err}");
         }
     }
@@ -7229,15 +7217,42 @@ mod config_update {
     }
 
     #[test]
-    fn a_domain_listed_twice_is_refused_even_across_canisters_and_cases() {
+    fn a_domain_listed_twice_is_written_once_where_it_first_appears() {
         let mut config = group();
-        config[1].1.domains = vec!["OpenHR.example".to_string()];
+        // Twice on one canister, and again on another, in other cases.
+        config[0].1.domains = vec![
+            "openhr.example".to_string(),
+            "hr.example".to_string(),
+            "OpenHR.example".to_string(),
+        ];
+        config[1].1.domains = vec!["HR.example".to_string(), "openteam.example".to_string()];
 
-        let err = refused(
-            files(openhr(), &config),
-            ConfigUpdateErrorCode::DuplicateDomain,
+        let (_, _, ic_domains) = files(openhr(), &config).unwrap();
+        assert_eq!(ic_domains, "openhr.example\nhr.example\n");
+        let (_, _, ic_domains) = files(openteam(), &config).unwrap();
+        assert_eq!(ic_domains, "hr.example\nopenteam.example\n");
+
+        let (origins, _, _) = files(launchpad(), &config).unwrap();
+        assert_eq!(
+            origins,
+            format!(
+                "{{\"alternativeOrigins\":[\"https://{}.icp.net\",\"https://{}.icp.net\",\
+                 \"https://openhr.example\",\"https://hr.example\",\
+                 \"https://openteam.example\",\"https://launchpad.example\"]}}",
+                openhr(),
+                openteam()
+            )
         );
-        assert!(err.contains("listed more than once"), "{err}");
+    }
+
+    #[test]
+    fn repeats_count_once_against_the_alternative_origins_limit() {
+        // At the limit once repeats are collapsed, over it if they weren't.
+        let mut config = group();
+        config[0].1.domains = distinct_domains(MAX_ALTERNATIVE_ORIGINS - 4);
+        config[1].1.domains = config[0].1.domains.clone();
+
+        files(launchpad(), &config).unwrap();
     }
 
     #[test]
@@ -7255,7 +7270,7 @@ mod config_update {
             // to serve the list.
             let err = refused(
                 files(canister_id, &at_limit(1)),
-                ConfigUpdateErrorCode::TooManyAlternativeOrigins,
+                ErrorCode::TooManyAlternativeOrigins,
             );
             assert!(err.contains("101 alternative origins"), "{err}");
             assert!(err.contains(&launchpad().to_string()), "{err}");
@@ -7276,7 +7291,7 @@ mod config_update {
         assert!(files(openhr(), &config(MAX_ALTERNATIVE_ORIGINS)).is_ok());
         let err = refused(
             files(openhr(), &config(MAX_ALTERNATIVE_ORIGINS + 1)),
-            ConfigUpdateErrorCode::TooManyAlternativeOrigins,
+            ErrorCode::TooManyAlternativeOrigins,
         );
         assert!(err.contains("101 alternative origins"), "{err}");
     }
@@ -7352,10 +7367,7 @@ mod config_update {
 
         let mut config = group();
         config[0].1.domains = vec!["new.example".to_string()];
-        let err = refused(
-            update(&mut state, &config, &ctx),
-            ConfigUpdateErrorCode::SyncInProgress,
-        );
+        let err = refused(update(&mut state, &config, &ctx), ErrorCode::SyncInProgress);
 
         assert!(err.contains("in progress"), "{err}");
         assert_eq!(body(&state, IC_DOMAINS_KEY), "openhr.example\nhr.example\n");
@@ -7369,7 +7381,7 @@ mod config_update {
 
         let err = refused(
             update(&mut state, &group(), &ctx),
-            ConfigUpdateErrorCode::ByProposalMode,
+            ErrorCode::ByProposalMode,
         );
         assert!(err.contains("by-proposal mode"), "{err}");
     }

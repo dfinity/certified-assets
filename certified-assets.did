@@ -225,33 +225,25 @@ type ConfigUpdateResult = variant {
   Err: ConfigUpdateError;
 };
 
-// A code to act on, and a message for people.
+// A stable code to act on, and a message for people.
 type ConfigUpdateError = record {
-  code: ConfigUpdateErrorCode;
+  // `CAC-` (certified asset canister) and three digits. Once released, a
+  // code keeps its meaning; a retired code is never reused. Codes:
+  //   CAC-000  something unexpected; the message says what
+  //   CAC-001  no entry carries the receiving canister's id
+  //   CAC-002  two entries carry the same canister id
+  //   CAC-003  a domain, or the derivation origin's `domain`, is not a bare
+  //            hostname
+  //   CAC-004  more than one entry sets `derivation_origin`
+  //   CAC-005  an `ii-alternative-origins` file would list more than 100
+  //            origins
+  //   CAC-006  the canister deploys by proposal: direct uploads are disabled
+  //   CAC-007  a sync or another upload is in progress; retry once it
+  //            finishes
+  // Every canister a payload is sent to gives the same CAC-001 to CAC-005;
+  // CAC-000, CAC-006 and CAC-007 depend on the canister that gave them.
+  code: text;
   message: text;
-};
-
-// Every canister a payload is sent to gives the same payload codes; the last
-// three depend on the state of the canister that gave them.
-type ConfigUpdateErrorCode = variant {
-  // No entry carries the receiving canister's id.
-  NoEntryForCanister;
-  // Two entries carry the same canister id.
-  DuplicateCanister;
-  // A domain, or the derivation origin's `domain`, is not a bare hostname.
-  InvalidDomain;
-  // A domain appears twice in the payload, ignoring case.
-  DuplicateDomain;
-  // More than one entry sets `derivation_origin`.
-  MultipleDerivationOrigins;
-  // An `ii-alternative-origins` file would list more than 100 origins.
-  TooManyAlternativeOrigins;
-  // The canister deploys by proposal, where direct uploads are disabled.
-  ByProposalMode;
-  // A sync or another upload is in progress; retry once it finishes.
-  SyncInProgress;
-  // The write was refused for another reason, given in the message.
-  UploadRefused;
 };
 
 // ───────── Access protection ─────────
@@ -454,13 +446,14 @@ service: (opt InitArgs) -> {
   //   domain in the payload. With no derivation origin canister, each canister
   //   lists its own domains. On any other canister the list is empty.
   //
-  // Returns `Err`, with one of the `ConfigUpdateErrorCode`s and a message,
+  // Returns `Err`, with a `CAC-` code and a message (see `ConfigUpdateError`),
   // and writes nothing if the payload has no entry for this canister, lists a
-  // canister id or a domain twice, marks more than one derivation origin
-  // canister, contains a name that is not a valid hostname, or would put more
-  // than 100 origins (Internet Identity's limit) in one
-  // `ii-alternative-origins` file. The whole payload is checked, so every
-  // canister it is sent to reaches the same verdict.
+  // canister id twice, marks more than one derivation origin canister,
+  // contains a name that is not a valid hostname, or would put more than 100
+  // origins (Internet Identity's limit) in one `ii-alternative-origins` file.
+  // The whole payload is checked, so every canister it is sent to reaches the
+  // same verdict. A domain listed more than once, ignoring case, is written
+  // once.
   //
   // The write is an `upload_assets` underneath, so the same caveats apply: it
   // returns `Err` during a sync and in by-proposal mode, and the next sync

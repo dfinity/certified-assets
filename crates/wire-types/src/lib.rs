@@ -337,28 +337,34 @@ pub enum ConfigUpdateResult {
     Err(ConfigUpdateError),
 }
 
-/// Why an `on_config_update` was refused: a code to act on and a message for
-/// people.
+/// Why an `on_config_update` was refused: a stable code to act on, one of
+/// [`ErrorCode`]'s, and a message for people.
 #[derive(Clone, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
 pub struct ConfigUpdateError {
-    pub code: ConfigUpdateErrorCode,
+    /// `CAC-` and three digits; see [`ErrorCode`].
+    pub code: String,
     pub message: String,
 }
 
-/// The kind of refusal a [`ConfigUpdateError`] reports. The payload ones are
-/// given by every canister the payload is sent to; the others depend on the
-/// state of the one canister that gave them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
-pub enum ConfigUpdateErrorCode {
-    /// No entry carries the receiving canister's id.
+/// The codes the canister returns in an error, `CAC-` (certified asset
+/// canister) and three digits. They are one numbering for the whole canister,
+/// not per endpoint, and are text on the wire so that a code added later
+/// still decodes for a caller that doesn't know it.
+///
+/// Once released, a code keeps its meaning for good: a code no longer
+/// returned is retired, never reused, and a new one takes the next number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ErrorCode {
+    /// Something unexpected; the message says what.
+    Unexpected,
+    /// No entry of a config update carries the receiving canister's id.
     NoEntryForCanister,
-    /// Two entries carry the same canister id.
+    /// Two entries of a config update carry the same canister id.
     DuplicateCanister,
     /// A domain, or a derivation origin's domain, is not a bare hostname.
     InvalidDomain,
-    /// A domain appears twice in the payload, ignoring case.
-    DuplicateDomain,
-    /// More than one entry is marked as the derivation origin.
+    /// More than one entry of a config update is marked as the derivation
+    /// origin.
     MultipleDerivationOrigins,
     /// A derivation origin would have to list more alternative origins than
     /// Internet Identity accepts.
@@ -367,8 +373,34 @@ pub enum ConfigUpdateErrorCode {
     ByProposalMode,
     /// A sync or another upload is in progress; retry once it finishes.
     SyncInProgress,
-    /// The write was refused for another reason, given in the message.
-    UploadRefused,
+}
+
+impl ErrorCode {
+    /// Every code, in order.
+    pub const ALL: [ErrorCode; 8] = [
+        Self::Unexpected,
+        Self::NoEntryForCanister,
+        Self::DuplicateCanister,
+        Self::InvalidDomain,
+        Self::MultipleDerivationOrigins,
+        Self::TooManyAlternativeOrigins,
+        Self::ByProposalMode,
+        Self::SyncInProgress,
+    ];
+
+    /// The code as it goes on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unexpected => "CAC-000",
+            Self::NoEntryForCanister => "CAC-001",
+            Self::DuplicateCanister => "CAC-002",
+            Self::InvalidDomain => "CAC-003",
+            Self::MultipleDerivationOrigins => "CAC-004",
+            Self::TooManyAlternativeOrigins => "CAC-005",
+            Self::ByProposalMode => "CAC-006",
+            Self::SyncInProgress => "CAC-007",
+        }
+    }
 }
 
 /// One encoding of an asset, as the `get_asset_details` query reports it.
@@ -541,5 +573,24 @@ mod tests {
         assert_eq!(Encoding::PREFERENCE_ORDER, [Identity, Gzip, Brotli]);
         // Ord matches declaration order, so it is a valid BTreeMap key ordering.
         assert!(Identity < Gzip && Gzip < Brotli);
+    }
+}
+
+#[cfg(test)]
+mod error_code_tests {
+    use super::ErrorCode;
+    use std::collections::BTreeSet;
+
+    /// Codes are `CAC-` and three digits, each used once, numbered in order
+    /// from `CAC-000` with no gaps. A released code never changes, so a
+    /// failure here means one was renumbered or reused.
+    #[test]
+    fn codes_are_unique_well_formed_and_numbered_in_order() {
+        let codes: Vec<&str> = ErrorCode::ALL.iter().map(|c| c.as_str()).collect();
+        let unique: BTreeSet<&str> = codes.iter().copied().collect();
+        assert_eq!(unique.len(), codes.len(), "{codes:?}");
+        for (i, code) in codes.iter().enumerate() {
+            assert_eq!(*code, format!("CAC-{i:03}"));
+        }
     }
 }

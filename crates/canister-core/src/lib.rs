@@ -28,9 +28,9 @@ pub use http::{HttpRequest, HttpResponse};
 pub use protection::{IssueTokenArgs, ProtectionStatus, TokenInfo};
 pub use serde_bytes::ByteBuf;
 pub use wire_types::{
-    AssetDetails, CanisterConfig, ChunkId, ConfigUpdateError, ConfigUpdateErrorCode,
-    ConfigUpdateResult, DerivationOrigin, ExecuteOperationsArguments, InitArgs, RedirectRule,
-    StartSyncResult, UploadAssetArguments, UploadChunksArguments, Version,
+    AssetDetails, CanisterConfig, ChunkId, ConfigUpdateError, ConfigUpdateResult, DerivationOrigin,
+    ErrorCode, ExecuteOperationsArguments, InitArgs, RedirectRule, StartSyncResult,
+    UploadAssetArguments, UploadChunksArguments, Version,
 };
 
 thread_local! {
