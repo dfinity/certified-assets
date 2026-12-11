@@ -127,7 +127,7 @@ Each entry has a name of your choosing, and:
 | Field | Meaning |
 |-------|---------|
 | `canister_id` | The canister the entry describes. |
-| `domains` | Its custom domains, as bare hostnames without `https://`. They are written to the files in lowercase. |
+| `domains` | Its custom domains, as bare hostnames without `https://`. They are written to the files in lowercase, and a domain listed more than once, here or on another canister, is written once. |
 | `derivation_origin` | Set on the one canister whose origin the whole group signs in under, `null` on the others. Its `domain` is the domain that origin is a subdomain of, as a bare hostname such as `icp0.io`; `null` means `icp.net`. |
 
 A canister finds the entry with its own ID and rewrites three files:
@@ -146,23 +146,24 @@ Your frontend still has to pass the derivation origin to Internet Identity when
 signing in. It can read it from `/.well-known/ii-derivation-origin`.
 
 The call returns `(variant { Ok })`, or
-`(variant { Err = record { code = variant { ... }; message = "..." } })` with nothing
+`(variant { Err = record { code = "CAC-001"; message = "..." } })` with nothing
 written. The `code` says why:
 
 | `code` | Refused because |
 |--------|-----------------|
-| `NoEntryForCanister` | No entry has the canister's own ID. |
-| `DuplicateCanister` | More than one entry has the same ID. |
-| `InvalidDomain` | A domain, or the derivation origin's `domain`, isn't a valid hostname such as `example.com`. |
-| `DuplicateDomain` | A domain appears twice, ignoring case. |
-| `MultipleDerivationOrigins` | More than one entry sets `derivation_origin`. |
-| `TooManyAlternativeOrigins` | One canister would have to list more than 100 alternative origins, which is Internet Identity's limit. |
-| `SyncInProgress` | A deploy or another upload is in progress. Retry once it finishes. |
-| `ByProposalMode` | The canister [deploys by proposal](governance.md). |
-| `UploadRefused` | The files couldn't be written for another reason, given in `message`. |
+| `CAC-000` | Something unexpected happened; `message` says what. |
+| `CAC-001` | No entry has the canister's own ID. |
+| `CAC-002` | More than one entry has the same ID. |
+| `CAC-003` | A domain, or the derivation origin's `domain`, isn't a valid hostname such as `example.com`. |
+| `CAC-004` | More than one entry sets `derivation_origin`. |
+| `CAC-005` | One canister would have to list more than 100 alternative origins, which is Internet Identity's limit. |
+| `CAC-006` | The canister [deploys by proposal](governance.md). |
+| `CAC-007` | A deploy or another upload is in progress. Retry once it finishes. |
 
-The whole description is checked each time, so every canister gives the same answer
-to it. Only the last three codes depend on the canister that gives them.
+A code keeps its meaning across releases, so you can match on it; `message` is for
+people and may change. The whole description is checked each time, so every canister
+gives the same answer to it. Only `CAC-000`, `CAC-006` and `CAC-007` depend on the
+canister that gives them.
 
 The three files are written like any other upload, all or none, so the next deploy
 deletes them unless `_preserve` names them:

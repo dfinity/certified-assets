@@ -6,7 +6,7 @@ use super::{State, UploadRefusal};
 use candid::Principal;
 use serde_bytes::ByteBuf;
 use std::collections::BTreeSet;
-use wire_types::{CanisterConfig, ConfigUpdateError, ConfigUpdateErrorCode, UploadAssetArguments};
+use wire_types::{CanisterConfig, ConfigUpdateError, ErrorCode, UploadAssetArguments};
 
 /// The JSON list of origins allowed to derive Internet Identity principals
 /// against this canister's origin. Internet Identity fetches it from the
@@ -42,9 +42,9 @@ fn canister_origin(canister_id: Principal, domain: &str) -> String {
     format!("https://{canister_id}.{domain}")
 }
 
-fn refusal(code: ConfigUpdateErrorCode, message: impl Into<String>) -> ConfigUpdateError {
+fn refusal(code: ErrorCode, message: impl Into<String>) -> ConfigUpdateError {
     ConfigUpdateError {
-        code,
+        code: code.as_str().to_string(),
         message: message.into(),
     }
 }
@@ -72,9 +72,9 @@ fn is_hostname(name: &str) -> bool {
 impl From<UploadRefusal> for ConfigUpdateError {
     fn from(upload: UploadRefusal) -> Self {
         let code = match &upload {
-            UploadRefusal::ByProposalMode(_) => ConfigUpdateErrorCode::ByProposalMode,
-            UploadRefusal::SyncInProgress(_) => ConfigUpdateErrorCode::SyncInProgress,
-            UploadRefusal::Other(_) => ConfigUpdateErrorCode::UploadRefused,
+            UploadRefusal::ByProposalMode(_) => ErrorCode::ByProposalMode,
+            UploadRefusal::SyncInProgress(_) => ErrorCode::SyncInProgress,
+            UploadRefusal::Other(_) => ErrorCode::Unexpected,
         };
         refusal(code, upload)
     }
@@ -111,38 +111,38 @@ impl State {
     ///
     /// The payload is checked as a whole, not just the part this canister
     /// uses, so that every canister it is sent to reaches the same verdict.
-    /// Refused: a payload that does not name this canister, a canister id or a
-    /// domain listed twice, more than one derivation origin, a name that is
-    /// not a bare hostname, and a derivation origin that would have to list
-    /// more than [`MAX_ALTERNATIVE_ORIGINS`] origins. Names, the derivation
+    /// Refused: a payload that does not name this canister, a canister id
+    /// listed twice, more than one derivation origin, a name that is not a
+    /// bare hostname, and a derivation origin that would have to list more
+    /// than [`MAX_ALTERNATIVE_ORIGINS`] origins. Names, the derivation
     /// origin's `domain` included, must look like bare hostnames (see
     /// [`is_hostname`]), which is also what lets the JSON be written without
-    /// an escaper. The `domain` is not one of the group's domains, so it is
-    /// not counted against them for repeats.
+    /// an escaper.
     ///
-    /// Hostnames are case-insensitive, so names differing only in case count
-    /// as repeats, and every name is written in lowercase: a browser reports
-    /// its origin in lowercase, and Internet Identity compares the origins in
-    /// the list to it as strings.
+    /// Every name is written in lowercase: a browser reports its origin in
+    /// lowercase, and Internet Identity compares the origins in the list to it
+    /// as strings. A name listed more than once, ignoring case, is written
+    /// once, where it first appears: within a canister's `ic-domains`, and
+    /// across the group in the derivation origin's `ii-alternative-origins`,
+    /// so a domain on two canisters counts once against the limit there.
     pub fn config_update_uploads(
         canister_id: Principal,
         config: &[(String, CanisterConfig)],
     ) -> Result<Vec<UploadAssetArguments>, ConfigUpdateError> {
         let mut ids = BTreeSet::new();
-        let mut domains = BTreeSet::new();
         // The payload with its names lowercased, which is the only form in
         // which they are used from here on.
         let mut lowercased = Vec::with_capacity(config.len());
         for (name, entry) in config {
             if !ids.insert(entry.canister_id) {
                 return Err(refusal(
-                    ConfigUpdateErrorCode::DuplicateCanister,
+                    ErrorCode::DuplicateCanister,
                     format!("canister {} is listed more than once", entry.canister_id),
                 ));
             }
             let invalid = |domain: &str| {
                 refusal(
-                    ConfigUpdateErrorCode::InvalidDomain,
+                    ErrorCode::InvalidDomain,
                     format!(
                         "invalid domain name {domain:?} for {name:?}: expected a bare \
                          hostname such as \"example.com\" (dot-separated labels of \
@@ -153,12 +153,6 @@ impl State {
             for domain in &entry.domains {
                 if !is_hostname(domain) {
                     return Err(invalid(domain));
-                }
-                if !domains.insert(domain.to_ascii_lowercase()) {
-                    return Err(refusal(
-                        ConfigUpdateErrorCode::DuplicateDomain,
-                        format!("domain name {domain:?} is listed more than once"),
-                    ));
                 }
             }
             if let Some(domain) = entry
@@ -180,13 +174,15 @@ impl State {
                         .flat_map(|o| o.domain.as_mut()),
                 )
                 .for_each(|d| d.make_ascii_lowercase());
+            let mut seen = BTreeSet::new();
+            entry.domains.retain(|d| seen.insert(d.clone()));
             lowercased.push((name, entry));
         }
         let config = &lowercased;
 
         let Some((_, me)) = config.iter().find(|(_, e)| e.canister_id == canister_id) else {
             return Err(refusal(
-                ConfigUpdateErrorCode::NoEntryForCanister,
+                ErrorCode::NoEntryForCanister,
                 format!("no entry for this canister ({canister_id})"),
             ));
         };
@@ -200,7 +196,7 @@ impl State {
         });
         if flagged.next().is_some() {
             return Err(refusal(
-                ConfigUpdateErrorCode::MultipleDerivationOrigins,
+                ErrorCode::MultipleDerivationOrigins,
                 "more than one canister is marked as the derivation origin",
             ));
         }
@@ -217,7 +213,11 @@ impl State {
                 .iter()
                 .flat_map(|(_, e)| &e.domains)
                 .map(|domain| format!("https://{domain}"));
-            others.chain(domains).collect()
+            let mut seen = BTreeSet::new();
+            others
+                .chain(domains)
+                .filter(|origin| seen.insert(origin.clone()))
+                .collect()
         };
         let own_origins = |entry: &CanisterConfig| -> Vec<String> {
             entry
@@ -228,7 +228,7 @@ impl State {
         };
         let too_many = |origin: &str, count: usize| {
             refusal(
-                ConfigUpdateErrorCode::TooManyAlternativeOrigins,
+                ErrorCode::TooManyAlternativeOrigins,
                 format!(
                     "{origin} would have to list {count} alternative origins, but \
                      Internet Identity accepts at most {MAX_ALTERNATIVE_ORIGINS}"
