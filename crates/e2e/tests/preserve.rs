@@ -88,10 +88,9 @@ fn uploaded_file_survives_deploys_only_while_preserved() {
 /// and check the three files it writes.
 #[test]
 fn documented_config_update_writes_the_three_well_known_files() {
-    /// The id the documented call gives its derivation origin canister.
+    /// The id the documented call gives the canister serving the group's
+    /// derivation origin.
     const DOCUMENTED_ID: &str = "ryjl3-tyaaa-aaaaa-aaaba-cai";
-    /// The id it gives the other canister of the group.
-    const OTHER_ID: &str = "rdmx6-jaaaa-aaaaa-aaadq-cai";
 
     let tmp = setup_example("static-site");
     let project = tmp.path();
@@ -134,17 +133,16 @@ fn documented_config_update_writes_the_three_well_known_files() {
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         response.text().unwrap()
     };
+    // It serves `example.com`, the other canister's derivation origin too, so
+    // it lists that canister's domains after its own.
     assert_eq!(
         text(ORIGINS),
-        format!(
-            "{{\"alternativeOrigins\":[\"https://{OTHER_ID}.icp.net\",\
-             \"https://example.com\",\"https://www.example.com\",\
-             \"https://hr.example.com\"]}}"
-        )
+        "{\"alternativeOrigins\":[\"https://example.com\",\"https://www.example.com\",\
+         \"https://hr.example.com\"]}"
     );
     assert_eq!(
         text("/.well-known/ii-derivation-origin"),
-        format!("https://{id}.icp.net")
+        "https://example.com"
     );
     assert_eq!(
         text("/.well-known/ic-domains"),
@@ -166,6 +164,19 @@ fn documented_config_update_writes_the_three_well_known_files() {
     }
     assert_eq!(
         text("/.well-known/ii-derivation-origin"),
-        format!("https://{id}.icp.net")
+        "https://example.com"
+    );
+
+    // Without a derivation origin of its own, the file is deleted.
+    let without_origin = args.replace(DOCUMENTED_ID, &id).replacen(
+        "; derivation_origin = opt \"example.com\"",
+        "",
+        1,
+    );
+    assert_ne!(without_origin, args.replace(DOCUMENTED_ID, &id));
+    assert_eq!(send(&without_origin), ConfigUpdateResult::Ok);
+    assert_eq!(
+        http_fetch(project, "/.well-known/ii-derivation-origin").status(),
+        StatusCode::NOT_FOUND
     );
 }

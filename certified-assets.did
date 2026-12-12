@@ -201,16 +201,10 @@ type CanisterConfig = record {
   // Custom domain names the canister is served from, as bare hostnames
   // (`example.com`, no `https://`). Written to the files in lowercase.
   domains: vec text;
-  // Set on the one canister whose origin every canister in the group derives
-  // Internet Identity principals for. `null` on the others.
-  derivation_origin: opt DerivationOrigin;
-};
-
-// Marks the group's derivation origin, `https://<canister-id>.<domain>`.
-type DerivationOrigin = record {
-  // The domain under which the canister id is the derivation origin, as a
-  // bare hostname (`icp0.io`, no `https://`). `null` means `icp.net`.
-  domain: opt text;
+  // The origin this canister's frontends derive Internet Identity principals
+  // for, as a bare hostname (`example.com`, no `https://`). `null` deletes
+  // the canister's `ii-derivation-origin` file.
+  derivation_origin: opt text;
 };
 
 // The configuration of a group of canisters, as a map from a name for each
@@ -232,9 +226,10 @@ type ConfigUpdateError = record {
   //   CAC-000  something unexpected; the message says what
   //   CAC-001  no entry carries the receiving canister's id
   //   CAC-002  two entries carry the same canister id
-  //   CAC-003  a domain, or the derivation origin's `domain`, is not a bare
-  //            hostname
-  //   CAC-004  more than one entry sets `derivation_origin`
+  //   CAC-003  a domain, or a derivation origin, is not a bare hostname
+  //   CAC-004  a derivation origin is in the `domains` of more than one
+  //            canister, so which one lists its alternative origins is
+  //            ambiguous
   //   CAC-005  an `ii-alternative-origins` file would list more than 100
   //            origins
   //   CAC-006  the canister deploys by proposal: direct uploads are disabled
@@ -430,33 +425,31 @@ service: (opt InitArgs) -> {
 
   // Notify the canister that the configuration of its group of canisters
   // changed. The canister rewrites three files it serves about itself, all of
-  // them or none:
+  // them or none, writing only what the payload lists:
   // - `/.well-known/ic-domains`: its own `domains`, one per line, which the
   //   boundary nodes read when registering a custom domain.
-  // - `/.well-known/ii-derivation-origin`: the origin its frontends derive
-  //   Internet Identity principals for, on one line. That is
-  //   `https://<canister-id>.<domain>` of the canister whose entry sets
-  //   `derivation_origin` (`domain` defaulting to `icp.net`), or this
-  //   canister's `https://<canister-id>.icp.net` if no entry does.
+  // - `/.well-known/ii-derivation-origin`: `https://` and its own
+  //   `derivation_origin`, on one line; deleted if that is `null`.
   // - `/.well-known/ii-alternative-origins`: the JSON list of origins that
   //   may derive against this canister, served with
-  //   `Access-Control-Allow-Origin: *`. On the derivation origin canister it
-  //   lists every other canister's `https://<canister-id>.icp.net` and every
-  //   domain in the payload. With no derivation origin canister, each canister
-  //   lists its own domains. On any other canister the list is empty.
+  //   `Access-Control-Allow-Origin: *`: its own `domains`, then the `domains`
+  //   of every other canister whose `derivation_origin` is one of its own
+  //   `domains`, each as `https://<domain>`. A derivation origin no canister
+  //   in the payload serves is written all the same, and listed nowhere.
   //
   // Returns `Err`, with a `CAC-` code and a message (see `ConfigUpdateError`),
   // and writes nothing if the payload has no entry for this canister, lists a
-  // canister id twice, marks more than one derivation origin canister,
-  // contains a name that is not a valid hostname, or would put more than 100
-  // origins (Internet Identity's limit) in one `ii-alternative-origins` file.
-  // The whole payload is checked, so every canister it is sent to reaches the
-  // same verdict. A domain listed more than once, ignoring case, is written
-  // once.
+  // canister id twice, contains a name that is not a valid hostname, has a
+  // derivation origin listed in the `domains` of more than one canister, or
+  // would put more than 100 origins (Internet Identity's limit) in one
+  // canister's `ii-alternative-origins`. The whole payload is checked, so
+  // every canister it is sent to reaches the same verdict. Names are written
+  // in lowercase, and a domain listed more than once, ignoring case, once.
   //
-  // The write is an `upload_assets` underneath, so the same caveats apply: it
-  // returns `Err` during a sync and in by-proposal mode, and the next sync
-  // deletes the files unless `_preserve` names them.
+  // The write is an `upload_assets` underneath (one that may also delete
+  // `ii-derivation-origin`), so the same caveats apply: it returns `Err`
+  // during a sync and in by-proposal mode, and the next sync deletes the files
+  // unless `_preserve` names them.
   on_config_update: (ConfigUpdate) -> (ConfigUpdateResult);
 
   // ───────── Authorization ─────────
