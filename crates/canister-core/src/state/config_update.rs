@@ -1,6 +1,7 @@
 //! The pure half of the `on_config_update` endpoint: turning the config of a
 //! group of canisters into the three well-known files this canister serves
-//! about itself. Writing them is an ordinary [`State::begin_upload_assets`].
+//! about itself. Writing them is an upload, through
+//! [`State::begin_upload_assets`].
 
 use super::{State, UploadRefusal};
 use candid::Principal;
@@ -24,23 +25,6 @@ pub const IC_DOMAINS_KEY: &str = "/.well-known/ic-domains";
 
 /// The most alternative origins Internet Identity accepts in one file.
 pub const MAX_ALTERNATIVE_ORIGINS: usize = 100;
-
-/// The domain a canister's origin is a subdomain of unless its entry says
-/// otherwise.
-///
-/// Internet Identity derives the same principals for `icp.net`, `icp0.io` and
-/// `ic0.app`, but attribute bundles certify `implicit:origin` with the spelling
-/// the page sent, and backends compare it to their `frontend_origins` as a
-/// string. `icp.net` is the spelling those backends are told to configure by
-/// default, so the derivation origin uses it unless the payload names another
-/// through [`wire_types::DerivationOrigin::domain`].
-const DEFAULT_ORIGIN_DOMAIN: &str = "icp.net";
-
-/// The origin a canister is served from when it has no custom domain:
-/// `https://<canister-id>.<domain>`.
-fn canister_origin(canister_id: Principal, domain: &str) -> String {
-    format!("https://{canister_id}.{domain}")
-}
 
 fn refusal(code: ErrorCode, message: impl Into<String>) -> ConfigUpdateError {
     ConfigUpdateError {
@@ -80,59 +64,56 @@ impl From<UploadRefusal> for ConfigUpdateError {
     }
 }
 
+/// What an `on_config_update` writes: files to upload, and keys to delete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigUpdateWrite {
+    pub uploads: Vec<UploadAssetArguments>,
+    pub deletions: Vec<String>,
+}
+
 impl State {
-    /// Builds the uploads behind the `on_config_update` endpoint: the three
+    /// Builds the write behind the `on_config_update` endpoint: the three
     /// well-known files, derived from `config` as seen by `canister_id`.
     ///
     /// `config` maps a name to each canister of a group. The names are labels
     /// for whoever reads the payload and are not interpreted. The same payload
     /// is sent unchanged to every canister it covers; each finds the entry
-    /// carrying its own id.
+    /// carrying its own id. The canister writes only what the payload lists,
+    /// adding no origin of its own (not even its `icp.net` one):
     ///
-    /// The group shares one Internet Identity derivation origin: the canister
-    /// whose entry sets `derivation_origin`, served at
-    /// `https://<canister-id>.<domain>` with the `domain` it names, `icp.net`
-    /// if none. If no entry sets it, every canister is its own derivation
-    /// origin, at `https://<canister-id>.icp.net`. The files are then:
+    /// - [`IC_DOMAINS_KEY`]: its own `domains`.
+    /// - [`DERIVATION_ORIGIN_KEY`]: `https://` and its own
+    ///   `derivation_origin`, or deleted if it has none.
+    /// - [`ALTERNATIVE_ORIGINS_KEY`]: `https://` and each of its own `domains`,
+    ///   then each domain of every other canister whose `derivation_origin` is
+    ///   one of its own `domains`, in payload order. A derivation origin no
+    ///   canister in the payload serves is written all the same, and adds to
+    ///   no canister's list.
     ///
-    /// - [`IC_DOMAINS_KEY`]: this canister's own `domains`.
-    /// - [`DERIVATION_ORIGIN_KEY`]: the derivation origin.
-    /// - [`ALTERNATIVE_ORIGINS_KEY`]: who may derive against this canister.
-    ///   - On the group's derivation origin: every other canister's
-    ///     `https://<canister-id>.icp.net`, then every domain of every canister,
-    ///     its own included.
-    ///   - On a canister that is its own derivation origin for want of a
-    ///     flagged one: its own domains.
-    ///   - On any other canister: nobody, an empty list. Writing it replaces a
-    ///     list left over from when the canister was the derivation origin.
-    ///
-    /// All three are always returned, so every call replaces whatever an
-    /// earlier payload wrote.
+    /// Every call writes all three, so it replaces whatever an earlier payload
+    /// wrote.
     ///
     /// The payload is checked as a whole, not just the part this canister
     /// uses, so that every canister it is sent to reaches the same verdict.
     /// Refused: a payload that does not name this canister, a canister id
-    /// listed twice, more than one derivation origin, a name that is not a
-    /// bare hostname, and a derivation origin that would have to list more
-    /// than [`MAX_ALTERNATIVE_ORIGINS`] origins. Names, the derivation
-    /// origin's `domain` included, must look like bare hostnames (see
-    /// [`is_hostname`]), which is also what lets the JSON be written without
-    /// an escaper.
+    /// listed twice, a name that is not a bare hostname (see
+    /// [`is_hostname`], which is also what lets the JSON be written without an
+    /// escaper), a derivation origin that more than one canister lists in its
+    /// `domains`, and a canister whose list would exceed
+    /// [`MAX_ALTERNATIVE_ORIGINS`].
     ///
     /// Every name is written in lowercase: a browser reports its origin in
     /// lowercase, and Internet Identity compares the origins in the list to it
     /// as strings. A name listed more than once, ignoring case, is written
-    /// once, where it first appears: within a canister's `ic-domains`, and
-    /// across the group in the derivation origin's `ii-alternative-origins`,
-    /// so a domain on two canisters counts once against the limit there.
-    pub fn config_update_uploads(
+    /// once, where it first appears.
+    pub fn config_update_write(
         canister_id: Principal,
         config: &[(String, CanisterConfig)],
-    ) -> Result<Vec<UploadAssetArguments>, ConfigUpdateError> {
+    ) -> Result<ConfigUpdateWrite, ConfigUpdateError> {
         let mut ids = BTreeSet::new();
-        // The payload with its names lowercased, which is the only form in
-        // which they are used from here on.
-        let mut lowercased = Vec::with_capacity(config.len());
+        // The payload with its names lowercased and each canister's domains
+        // deduplicated, which is the only form in which it is used from here.
+        let mut normalized: Vec<CanisterConfig> = Vec::with_capacity(config.len());
         for (name, entry) in config {
             if !ids.insert(entry.canister_id) {
                 return Err(refusal(
@@ -140,139 +121,106 @@ impl State {
                     format!("canister {} is listed more than once", entry.canister_id),
                 ));
             }
-            let invalid = |domain: &str| {
-                refusal(
+            let names = entry.domains.iter().chain(&entry.derivation_origin);
+            if let Some(bad) = names.into_iter().find(|n| !is_hostname(n)) {
+                return Err(refusal(
                     ErrorCode::InvalidDomain,
                     format!(
-                        "invalid domain name {domain:?} for {name:?}: expected a bare \
+                        "invalid domain name {bad:?} for {name:?}: expected a bare \
                          hostname such as \"example.com\" (dot-separated labels of \
                          letters, digits and '-')"
                     ),
-                )
-            };
-            for domain in &entry.domains {
-                if !is_hostname(domain) {
-                    return Err(invalid(domain));
-                }
+                ));
             }
-            if let Some(domain) = entry
-                .derivation_origin
-                .as_ref()
-                .and_then(|o| o.domain.as_deref())
-                && !is_hostname(domain)
-            {
-                return Err(invalid(domain));
-            }
-            let mut entry = entry.clone();
-            entry
-                .domains
-                .iter_mut()
-                .chain(
-                    entry
-                        .derivation_origin
-                        .iter_mut()
-                        .flat_map(|o| o.domain.as_mut()),
-                )
-                .for_each(|d| d.make_ascii_lowercase());
             let mut seen = BTreeSet::new();
-            entry.domains.retain(|d| seen.insert(d.clone()));
-            lowercased.push((name, entry));
+            normalized.push(CanisterConfig {
+                canister_id: entry.canister_id,
+                domains: entry
+                    .domains
+                    .iter()
+                    .map(|d| d.to_ascii_lowercase())
+                    .filter(|d| seen.insert(d.clone()))
+                    .collect(),
+                derivation_origin: entry
+                    .derivation_origin
+                    .as_ref()
+                    .map(|d| d.to_ascii_lowercase()),
+            });
         }
-        let config = &lowercased;
+        let config = &normalized;
 
-        let Some((_, me)) = config.iter().find(|(_, e)| e.canister_id == canister_id) else {
+        let Some(me) = config.iter().find(|e| e.canister_id == canister_id) else {
             return Err(refusal(
                 ErrorCode::NoEntryForCanister,
                 format!("no entry for this canister ({canister_id})"),
             ));
         };
-        let mut flagged = config
-            .iter()
-            .filter_map(|(_, e)| Some((e.canister_id, e.derivation_origin.as_ref()?)));
-        // The group's derivation origin canister, and the origin it is at.
-        let group_origin = flagged.next().map(|(id, origin)| {
-            let domain = origin.domain.as_deref().unwrap_or(DEFAULT_ORIGIN_DOMAIN);
-            (id, canister_origin(id, domain))
-        });
-        if flagged.next().is_some() {
-            return Err(refusal(
-                ErrorCode::MultipleDerivationOrigins,
-                "more than one canister is marked as the derivation origin",
-            ));
+
+        // Each derivation origin is served by at most one canister, which is
+        // the one that lists the domains of whoever points at it.
+        for entry in config {
+            let Some(origin) = &entry.derivation_origin else {
+                continue;
+            };
+            let servers: Vec<String> = config
+                .iter()
+                .filter(|e| e.domains.contains(origin))
+                .map(|e| e.canister_id.to_text())
+                .collect();
+            if servers.len() > 1 {
+                return Err(refusal(
+                    ErrorCode::AmbiguousDerivationOrigin,
+                    format!(
+                        "derivation origin {origin:?} of {} is listed in the domains \
+                         of more than one canister ({}), so which one lists its \
+                         alternative origins is ambiguous",
+                        entry.canister_id,
+                        servers.join(", ")
+                    ),
+                ));
+            }
         }
 
-        // What each derivation origin has to list, checked for all of them:
-        // the whole group's on its one origin, or each canister's own domains
-        // when each is its own origin.
-        let origins_of_group = |origin: Principal| -> Vec<String> {
-            let others = config
-                .iter()
-                .filter(|(_, e)| e.canister_id != origin)
-                .map(|(_, e)| canister_origin(e.canister_id, DEFAULT_ORIGIN_DOMAIN));
-            let domains = config
-                .iter()
-                .flat_map(|(_, e)| &e.domains)
-                .map(|domain| format!("https://{domain}"));
+        // A canister's alternative origins: its own domains, then those of
+        // every other canister whose derivation origin it serves.
+        let origins_of = |server: &CanisterConfig| -> Vec<String> {
+            let pointing = config.iter().filter(|e| {
+                e.canister_id != server.canister_id
+                    && e.derivation_origin
+                        .as_ref()
+                        .is_some_and(|o| server.domains.contains(o))
+            });
             let mut seen = BTreeSet::new();
-            others
-                .chain(domains)
-                .filter(|origin| seen.insert(origin.clone()))
+            std::iter::once(server)
+                .chain(pointing)
+                .flat_map(|e| &e.domains)
+                .filter(|d| seen.insert(d.as_str()))
+                .map(|d| format!("https://{d}"))
                 .collect()
         };
-        let own_origins = |entry: &CanisterConfig| -> Vec<String> {
-            entry
-                .domains
-                .iter()
-                .map(|domain| format!("https://{domain}"))
-                .collect()
-        };
-        let too_many = |origin: &str, count: usize| {
-            refusal(
-                ErrorCode::TooManyAlternativeOrigins,
-                format!(
-                    "{origin} would have to list {count} alternative origins, but \
-                     Internet Identity accepts at most {MAX_ALTERNATIVE_ORIGINS}"
-                ),
-            )
-        };
-        let alternative_origins = match &group_origin {
-            Some((origin_id, origin)) => {
-                let origins = origins_of_group(*origin_id);
-                if origins.len() > MAX_ALTERNATIVE_ORIGINS {
-                    return Err(too_many(origin, origins.len()));
-                }
-                if *origin_id == canister_id {
-                    origins
-                } else {
-                    Vec::new()
-                }
+        // Checked on every canister, so the verdict is the same everywhere.
+        for entry in config {
+            let count = origins_of(entry).len();
+            if count > MAX_ALTERNATIVE_ORIGINS {
+                return Err(refusal(
+                    ErrorCode::TooManyAlternativeOrigins,
+                    format!(
+                        "{} would have to list {count} alternative origins, but \
+                         Internet Identity accepts at most {MAX_ALTERNATIVE_ORIGINS}",
+                        entry.canister_id
+                    ),
+                ));
             }
-            None => {
-                if let Some((_, e)) = config
-                    .iter()
-                    .find(|(_, e)| e.domains.len() > MAX_ALTERNATIVE_ORIGINS)
-                {
-                    return Err(too_many(
-                        &canister_origin(e.canister_id, DEFAULT_ORIGIN_DOMAIN),
-                        e.domains.len(),
-                    ));
-                }
-                own_origins(me)
-            }
-        };
+        }
 
-        let quoted: Vec<String> = alternative_origins
+        let quoted: Vec<String> = origins_of(me)
             .iter()
             .map(|origin| format!("\"{origin}\""))
             .collect();
         let alternative_origins = format!("{{\"alternativeOrigins\":[{}]}}", quoted.join(","));
         let ic_domains: String = me.domains.iter().map(|d| format!("{d}\n")).collect();
-        let derivation_origin = match group_origin {
-            Some((_, origin)) => origin,
-            None => canister_origin(canister_id, DEFAULT_ORIGIN_DOMAIN),
-        };
 
-        Ok(vec![
+        let mut uploads = vec![
             UploadAssetArguments {
                 key: ALTERNATIVE_ORIGINS_KEY.to_string(),
                 content_type: "application/json".to_string(),
@@ -281,17 +229,22 @@ impl State {
                 content: ByteBuf::from(alternative_origins.into_bytes()),
             },
             UploadAssetArguments {
-                key: DERIVATION_ORIGIN_KEY.to_string(),
-                content_type: "text/plain".to_string(),
-                headers: Vec::new(),
-                content: ByteBuf::from(derivation_origin.into_bytes()),
-            },
-            UploadAssetArguments {
                 key: IC_DOMAINS_KEY.to_string(),
                 content_type: "text/plain".to_string(),
                 headers: Vec::new(),
                 content: ByteBuf::from(ic_domains.into_bytes()),
             },
-        ])
+        ];
+        let mut deletions = Vec::new();
+        match &me.derivation_origin {
+            Some(origin) => uploads.push(UploadAssetArguments {
+                key: DERIVATION_ORIGIN_KEY.to_string(),
+                content_type: "text/plain".to_string(),
+                headers: Vec::new(),
+                content: ByteBuf::from(format!("https://{origin}").into_bytes()),
+            }),
+            None => deletions.push(DERIVATION_ORIGIN_KEY.to_string()),
+        }
+        Ok(ConfigUpdateWrite { uploads, deletions })
     }
 }

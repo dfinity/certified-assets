@@ -314,19 +314,13 @@ pub struct CanisterConfig {
     /// Custom domain names the canister is served from, as bare hostnames
     /// (`example.com`, no `https://`). The canister writes them in lowercase.
     pub domains: Vec<String>,
-    /// Present on the one canister whose origin every canister in the group
-    /// derives Internet Identity principals for. Absent on the others.
-    pub derivation_origin: Option<DerivationOrigin>,
-}
-
-/// Marks a [`CanisterConfig`] as the group's derivation origin, which is
-/// `https://<canister-id>.<domain>`.
-#[derive(Clone, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
-pub struct DerivationOrigin {
-    /// The domain the canister's id is a subdomain of in the derivation
-    /// origin, as a bare hostname (`icp0.io`, no `https://`). Absent means
-    /// `icp.net`. The canister writes it in lowercase.
-    pub domain: Option<String>,
+    /// The origin this canister's frontends derive Internet Identity
+    /// principals for, as a bare hostname (`example.com`, no `https://`): the
+    /// canister writes `https://` and this to `ii-derivation-origin`, or
+    /// deletes that file if it is absent. The canister listing this domain in
+    /// its own `domains`, if any, lists this canister's domains among its
+    /// alternative origins.
+    pub derivation_origin: Option<String>,
 }
 
 /// What the `on_config_update` endpoint returns: `Err` carries why the update
@@ -361,13 +355,13 @@ pub enum ErrorCode {
     NoEntryForCanister,
     /// Two entries of a config update carry the same canister id.
     DuplicateCanister,
-    /// A domain, or a derivation origin's domain, is not a bare hostname.
+    /// A domain, or a derivation origin, is not a bare hostname.
     InvalidDomain,
-    /// More than one entry of a config update is marked as the derivation
-    /// origin.
-    MultipleDerivationOrigins,
-    /// A derivation origin would have to list more alternative origins than
-    /// Internet Identity accepts.
+    /// A derivation origin is listed in the domains of more than one canister,
+    /// so which one lists its alternative origins is ambiguous.
+    AmbiguousDerivationOrigin,
+    /// A canister would have to list more alternative origins than Internet
+    /// Identity accepts.
     TooManyAlternativeOrigins,
     /// The canister deploys by proposal, where direct uploads are disabled.
     ByProposalMode,
@@ -382,7 +376,7 @@ impl ErrorCode {
         Self::NoEntryForCanister,
         Self::DuplicateCanister,
         Self::InvalidDomain,
-        Self::MultipleDerivationOrigins,
+        Self::AmbiguousDerivationOrigin,
         Self::TooManyAlternativeOrigins,
         Self::ByProposalMode,
         Self::SyncInProgress,
@@ -395,7 +389,7 @@ impl ErrorCode {
             Self::NoEntryForCanister => "CAC-001",
             Self::DuplicateCanister => "CAC-002",
             Self::InvalidDomain => "CAC-003",
-            Self::MultipleDerivationOrigins => "CAC-004",
+            Self::AmbiguousDerivationOrigin => "CAC-004",
             Self::TooManyAlternativeOrigins => "CAC-005",
             Self::ByProposalMode => "CAC-006",
             Self::SyncInProgress => "CAC-007",

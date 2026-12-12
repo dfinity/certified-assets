@@ -170,7 +170,10 @@ impl State {
 
     /// Opens a sync for the `upload_assets` endpoint (and `upload_asset`, its
     /// one-asset form) and returns the final `execute_operations` call that
-    /// writes every asset in `assets`. The caller applies it with
+    /// writes every asset in `assets` and deletes every key in `deletions`
+    /// (`on_config_update`'s use; the `upload_assets` endpoint passes none).
+    /// A deletion of a key that holds no asset is skipped, and a key both
+    /// uploaded and deleted is refused. The caller applies it with
     /// [`Self::apply_upload_operations`] and then drives the state-hash
     /// recompute to completion, so the writes, the redirect-rule
     /// re-certification and the hash all go through the one tested
@@ -198,6 +201,7 @@ impl State {
         &mut self,
         owner: Principal,
         assets: Vec<UploadAssetArguments>,
+        deletions: Vec<String>,
         system_context: &SystemContext,
     ) -> Result<ExecuteOperationsArguments, UploadRefusal> {
         if self.governance_enabled() {
@@ -241,6 +245,18 @@ impl State {
                 )));
             }
         }
+        for key in &deletions {
+            if !key.starts_with('/') {
+                return Err(UploadRefusal::Other(format!(
+                    "asset key must start with '/': {key:?}"
+                )));
+            }
+            if keys.contains(key.as_str()) {
+                return Err(UploadRefusal::Other(format!(
+                    "asset key is both uploaded and deleted: {key:?}"
+                )));
+            }
+        }
         if let Some(active) = &self.sync_session {
             let idle = system_context
                 .current_timestamp_ns
@@ -277,9 +293,14 @@ impl State {
             }
         };
 
-        let mut operations = Vec::with_capacity(assets.len() * 3);
+        let mut operations = Vec::with_capacity(assets.len() * 3 + deletions.len());
         for asset in assets {
             self.stage_uploaded_asset(asset, &mut operations);
+        }
+        for key in deletions {
+            if self.effective_contains_asset(&key) {
+                operations.push(Operation::DeleteAsset(DeleteAssetArguments { key }));
+            }
         }
 
         Ok(ExecuteOperationsArguments {

@@ -119,7 +119,7 @@ sign-in, so that a user is the same principal on all of them. You describe the w
 group once, and send the same description to every canister in it:
 
 ```bash
-icp canister call frontend on_config_update '(vec { record { "launchpad"; record { canister_id = principal "ryjl3-tyaaa-aaaaa-aaaba-cai"; domains = vec { "example.com"; "www.example.com" }; derivation_origin = opt record {} } }; record { "openhr"; record { canister_id = principal "rdmx6-jaaaa-aaaaa-aaadq-cai"; domains = vec { "hr.example.com" } } } })'
+icp canister call frontend on_config_update '(vec { record { "launchpad"; record { canister_id = principal "ryjl3-tyaaa-aaaaa-aaaba-cai"; domains = vec { "example.com"; "www.example.com" }; derivation_origin = opt "example.com" } }; record { "openhr"; record { canister_id = principal "rdmx6-jaaaa-aaaaa-aaadq-cai"; domains = vec { "hr.example.com" }; derivation_origin = opt "example.com" } } })'
 ```
 
 Each entry has a name of your choosing, and:
@@ -127,20 +127,27 @@ Each entry has a name of your choosing, and:
 | Field | Meaning |
 |-------|---------|
 | `canister_id` | The canister the entry describes. |
-| `domains` | Its custom domains, as bare hostnames without `https://`. They are written to the files in lowercase, and a domain listed more than once, here or on another canister, is written once. |
-| `derivation_origin` | Set on the one canister whose origin the whole group signs in under, `null` on the others. Its `domain` is the domain that origin is a subdomain of, as a bare hostname such as `icp0.io`; `null` means `icp.net`. |
+| `domains` | Its custom domains, as bare hostnames without `https://`. |
+| `derivation_origin` | The domain the canister's frontend signs in under, as a bare hostname such as `example.com`, or `null` for none. It may be one of the canister's own domains or another canister's. |
 
-A canister finds the entry with its own ID and rewrites three files:
+A canister finds the entry with its own ID and rewrites three files. It writes only
+what the description lists, and adds nothing of its own, not even its
+`<canister-id>.icp.net` address:
 
-| File | On the derivation origin canister | On the other canisters |
-|------|-----------------------------------|------------------------|
-| `/.well-known/ic-domains` | Its own `domains`, for [custom domain](#custom-domains) registration. | The same. |
-| `/.well-known/ii-derivation-origin` | Its own `https://<canister-id>.<domain>`. | The derivation origin canister's `https://<canister-id>.<domain>`. |
-| `/.well-known/ii-alternative-origins` | Every other canister's `https://<canister-id>.icp.net`, and every domain in the group. | An empty list. |
+| File | Contents |
+|------|----------|
+| `/.well-known/ic-domains` | Its own `domains`, for [custom domain](#custom-domains) registration. |
+| `/.well-known/ii-derivation-origin` | `https://` and its own `derivation_origin`. Deleted if `derivation_origin` is `null`. |
+| `/.well-known/ii-alternative-origins` | Its own `domains`, then the `domains` of every other canister whose `derivation_origin` is one of its own domains, each as `https://<domain>`. |
 
-If no entry sets `derivation_origin`, each canister is its own: it writes
-its own `https://<canister-id>.icp.net` to `ii-derivation-origin` and its own domains
-to `ii-alternative-origins`.
+For the call above, `launchpad` serves `example.com`, which both canisters use as
+their derivation origin, so its `ii-alternative-origins` lists `https://example.com`,
+`https://www.example.com` and `https://hr.example.com`. `openhr` lists only
+`https://hr.example.com`. Both write `https://example.com` to `ii-derivation-origin`.
+
+A derivation origin that no canister in the description lists in its `domains` is
+still written, and is added to no canister's list. Names are written in lowercase,
+and a domain listed more than once, ignoring case, is written once.
 
 Your frontend still has to pass the derivation origin to Internet Identity when
 signing in. It can read it from `/.well-known/ii-derivation-origin`.
@@ -154,8 +161,8 @@ written. The `code` says why:
 | `CAC-000` | Something unexpected happened; `message` says what. |
 | `CAC-001` | No entry has the canister's own ID. |
 | `CAC-002` | More than one entry has the same ID. |
-| `CAC-003` | A domain, or the derivation origin's `domain`, isn't a valid hostname such as `example.com`. |
-| `CAC-004` | More than one entry sets `derivation_origin`. |
+| `CAC-003` | A domain or a derivation origin isn't a bare hostname such as `example.com`. |
+| `CAC-004` | A derivation origin is in the `domains` of more than one canister, so it's unclear which one should list the others. |
 | `CAC-005` | One canister would have to list more than 100 alternative origins, which is Internet Identity's limit. |
 | `CAC-006` | The canister [deploys by proposal](governance.md). |
 | `CAC-007` | A deploy or another upload is in progress. Retry once it finishes. |

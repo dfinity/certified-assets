@@ -282,7 +282,6 @@ fn candid_interface_compatibility() {
 #[test]
 fn on_config_update_argument_decodes_from_its_candid_text_form() {
     use candid_parser::utils::CandidSource;
-    use canister_core::DerivationOrigin;
     use std::path::PathBuf;
 
     let did = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
@@ -301,7 +300,7 @@ fn on_config_update_argument_decodes_from_its_candid_text_form() {
           record { "launchpad"; record {
             canister_id = principal "uzt4z-lp777-77774-qaabq-cai";
             domains = vec {};
-            derivation_origin = opt record { domain = opt "icp0.io" };
+            derivation_origin = opt "openhr.example.com";
           } };
         })"#,
     )
@@ -329,9 +328,7 @@ fn on_config_update_argument_decodes_from_its_candid_text_form() {
                 CanisterConfig {
                     canister_id: Principal::from_text("uzt4z-lp777-77774-qaabq-cai").unwrap(),
                     domains: vec![],
-                    derivation_origin: Some(DerivationOrigin {
-                        domain: Some("icp0.io".to_string()),
-                    }),
+                    derivation_origin: Some("openhr.example.com".to_string()),
                 }
             ),
         ]

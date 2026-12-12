@@ -28,9 +28,9 @@ pub use http::{HttpRequest, HttpResponse};
 pub use protection::{IssueTokenArgs, ProtectionStatus, TokenInfo};
 pub use serde_bytes::ByteBuf;
 pub use wire_types::{
-    AssetDetails, CanisterConfig, ChunkId, ConfigUpdateError, ConfigUpdateResult, DerivationOrigin,
-    ErrorCode, ExecuteOperationsArguments, InitArgs, RedirectRule, StartSyncResult,
-    UploadAssetArguments, UploadChunksArguments, Version,
+    AssetDetails, CanisterConfig, ChunkId, ConfigUpdateError, ConfigUpdateResult, ErrorCode,
+    ExecuteOperationsArguments, InitArgs, RedirectRule, StartSyncResult, UploadAssetArguments,
+    UploadChunksArguments, Version,
 };
 
 thread_local! {
@@ -188,7 +188,7 @@ pub async fn execute_operations(arg: ExecuteOperationsArguments) -> Option<ByteB
 /// redirect rules and recomputes the hash exactly as a deploy does. See
 /// [`State::begin_upload_assets`] for when it is refused.
 pub async fn upload_assets(assets: Vec<UploadAssetArguments>) -> ByteBuf {
-    try_upload_assets(assets)
+    try_upload_assets(assets, Vec::new())
         .await
         .unwrap_or_else(|refusal| trap(refusal.message()))
 }
@@ -199,12 +199,13 @@ pub async fn upload_assets(assets: Vec<UploadAssetArguments>) -> ByteBuf {
 /// and only a trap rolls it back.
 async fn try_upload_assets(
     assets: Vec<UploadAssetArguments>,
+    deletions: Vec<String>,
 ) -> Result<ByteBuf, state::UploadRefusal> {
     let system_context = SystemContext::new();
     let caller = msg_caller();
 
     let (call, hashing) = with_state_mut(|s| {
-        let call = s.begin_upload_assets(caller, assets, &system_context)?;
+        let call = s.begin_upload_assets(caller, assets, deletions, &system_context)?;
         // As in `start_sync`: capture the env before any asset is certified,
         // so an uploaded HTML asset carries the current `ic_env` cookie.
         s.capture_env_at_sync_start(&CanisterEnv::load());
@@ -237,11 +238,12 @@ pub async fn upload_asset(arg: UploadAssetArguments) -> ByteBuf {
 /// Reacts to a change in the configuration of the group of canisters this one
 /// belongs to, by rewriting the three well-known files it serves about itself:
 /// `/.well-known/ii-alternative-origins`, `/.well-known/ii-derivation-origin`
-/// and `/.well-known/ic-domains`. See [`State::config_update_uploads`] for
+/// and `/.well-known/ic-domains`. See [`State::config_update_write`] for
 /// what goes in each.
 ///
-/// The write is an [`upload_assets`] of the three files, so they change
-/// together or not at all, and everything an upload implies holds: refused in
+/// The write is an [`upload_assets`] of the files, which also deletes
+/// `ii-derivation-origin` when the canister has no derivation origin, so they
+/// change together or not at all, and everything an upload implies holds: refused in
 /// by-proposal mode and during a sync, in no build, and deleted by the next
 /// sync unless `_preserve` names the files.
 ///
@@ -253,11 +255,11 @@ pub async fn upload_asset(arg: UploadAssetArguments) -> ByteBuf {
 /// Named for the event, not the action, because further reactions are expected
 /// to be added here.
 pub async fn on_config_update(config: Vec<(String, CanisterConfig)>) -> ConfigUpdateResult {
-    let assets = match State::config_update_uploads(ic_cdk::api::canister_self(), &config) {
-        Ok(assets) => assets,
+    let write = match State::config_update_write(ic_cdk::api::canister_self(), &config) {
+        Ok(write) => write,
         Err(error) => return ConfigUpdateResult::Err(error),
     };
-    match try_upload_assets(assets).await {
+    match try_upload_assets(write.uploads, write.deletions).await {
         Ok(_) => ConfigUpdateResult::Ok,
         Err(refusal) => ConfigUpdateResult::Err(refusal.into()),
     }
