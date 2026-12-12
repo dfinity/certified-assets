@@ -1,9 +1,9 @@
 use candid::Principal;
 use canister_core::{
-    AssetDetails, ByteBuf, ChunkId, ExecuteOperationsArguments, HttpRequest, HttpResponse,
-    InitArgs, IssueTokenArgs, ProposedState, ProtectionStatus, RedirectRule, StartSyncResult,
-    TokenInfo, UploadAssetArguments, UploadChunksArguments, Version, guard_can_sync,
-    guard_is_controller, guard_is_governance,
+    AssetDetails, ByteBuf, CanisterConfig, ChunkId, ConfigUpdateResult, ExecuteOperationsArguments,
+    HttpRequest, HttpResponse, InitArgs, IssueTokenArgs, ProposedState, ProtectionStatus,
+    RedirectRule, StartSyncResult, TokenInfo, UploadAssetArguments, UploadChunksArguments, Version,
+    guard_can_sync, guard_is_controller, guard_is_governance,
 };
 use ic_cdk::{init, post_upgrade, query, update};
 
@@ -154,6 +154,18 @@ async fn upload_assets(assets: Vec<UploadAssetArguments>) -> ByteBuf {
     canister_core::upload_assets(assets).await
 }
 
+// Tells the canister how its group of canisters is configured: each one's
+// custom domains, and which one is the group's Internet Identity derivation
+// origin. The same payload goes unchanged to every canister it names; each
+// rewrites its own `/.well-known/ii-alternative-origins`,
+// `/.well-known/ii-derivation-origin` and `/.well-known/ic-domains` from it,
+// in one `upload_assets`, so the same caveats apply. Returns `Err` with a code
+// and a message, having written nothing, for a payload it cannot act on.
+#[update(guard = "guard_can_sync")]
+async fn on_config_update(config: Vec<(String, CanisterConfig)>) -> ConfigUpdateResult {
+    canister_core::on_config_update(config).await
+}
+
 // ───────── Access protection ─────────
 // Controller-only configuration for the "private app" gate. None of these touch
 // the serving hot path; all serving (including login validation) stays in the
@@ -261,4 +273,64 @@ fn candid_interface_compatibility() {
         CandidSource::File(old_interface.as_path()),
     )
     .expect("The assets canister interface is not compatible with the certified-assets.did file");
+}
+
+/// `on_config_update`'s argument, written in Candid's text form the way the
+/// docs show it and encoded against `certified-assets.did` the way a caller
+/// holding the interface does, decodes into what the canister reads. A field
+/// left out reads as `null`.
+#[test]
+fn on_config_update_argument_decodes_from_its_candid_text_form() {
+    use candid_parser::utils::CandidSource;
+    use std::path::PathBuf;
+
+    let did = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../certified-assets.did");
+    let (env, actor) = CandidSource::File(did.as_path()).load().unwrap();
+    let method = env
+        .get_method(&actor.unwrap(), "on_config_update")
+        .unwrap()
+        .clone();
+    let bytes = candid_parser::parse_idl_args(
+        r#"(vec {
+          record { "openhr"; record {
+            canister_id = principal "uxrrr-q7777-77774-qaaaq-cai";
+            domains = vec { "openhr.example.com"; "hr.example.com" };
+          } };
+          record { "launchpad"; record {
+            canister_id = principal "uzt4z-lp777-77774-qaabq-cai";
+            domains = vec {};
+            derivation_origin = opt "openhr.example.com";
+          } };
+        })"#,
+    )
+    .unwrap()
+    .to_bytes_with_types(&env, &method.args)
+    .unwrap();
+
+    let decoded: Vec<(String, CanisterConfig)> = candid::decode_one(&bytes).unwrap();
+    assert_eq!(
+        decoded,
+        vec![
+            (
+                "openhr".to_string(),
+                CanisterConfig {
+                    canister_id: Principal::from_text("uxrrr-q7777-77774-qaaaq-cai").unwrap(),
+                    domains: vec![
+                        "openhr.example.com".to_string(),
+                        "hr.example.com".to_string()
+                    ],
+                    derivation_origin: None,
+                }
+            ),
+            (
+                "launchpad".to_string(),
+                CanisterConfig {
+                    canister_id: Principal::from_text("uzt4z-lp777-77774-qaabq-cai").unwrap(),
+                    domains: vec![],
+                    derivation_origin: Some("openhr.example.com".to_string()),
+                }
+            ),
+        ]
+    );
 }

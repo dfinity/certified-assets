@@ -50,6 +50,7 @@
 //! upgrade roundtrip over a shared memory handle).
 
 mod assets;
+mod config_update;
 mod env;
 mod governance;
 mod hashing;
@@ -59,6 +60,8 @@ mod rules;
 mod serving;
 mod sync;
 mod upgrade;
+
+pub(crate) use sync::UploadRefusal;
 
 #[cfg(test)]
 mod tests;

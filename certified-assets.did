@@ -194,6 +194,53 @@ type UploadAssetArguments = record {
   content: blob;
 };
 
+// One canister's entry in a config update; see `on_config_update`.
+type CanisterConfig = record {
+  // The canister this entry describes.
+  canister_id: principal;
+  // Custom domain names the canister is served from, as bare hostnames
+  // (`example.com`, no `https://`). Written to the files in lowercase.
+  domains: vec text;
+  // The origin this canister's frontends derive Internet Identity principals
+  // for, as a bare hostname (`example.com`, no `https://`). `null` deletes
+  // the canister's `ii-derivation-origin` file.
+  derivation_origin: opt text;
+};
+
+// The configuration of a group of canisters, as a map from a name for each
+// canister to its entry. The names are labels and are not interpreted. The
+// same value is sent unchanged to every canister it covers; each finds the
+// entry carrying its own id.
+type ConfigUpdate = vec record { text; CanisterConfig };
+
+// `Err` carries why the update was refused; nothing was written.
+type ConfigUpdateResult = variant {
+  Ok;
+  Err: ConfigUpdateError;
+};
+
+// A stable code to act on, and a message for people.
+type ConfigUpdateError = record {
+  // `CAC-` (certified asset canister) and three digits. Once released, a
+  // code keeps its meaning; a retired code is never reused. Codes:
+  //   CAC-000  something unexpected; the message says what
+  //   CAC-001  no entry carries the receiving canister's id
+  //   CAC-002  two entries carry the same canister id
+  //   CAC-003  a domain, or a derivation origin, is not a bare hostname
+  //   CAC-004  a derivation origin is in the `domains` of more than one
+  //            canister, so which one lists its alternative origins is
+  //            ambiguous
+  //   CAC-005  an `ii-alternative-origins` file would list more than 100
+  //            origins
+  //   CAC-006  the canister deploys by proposal: direct uploads are disabled
+  //   CAC-007  a sync or another upload is in progress; retry once it
+  //            finishes
+  // Every canister a payload is sent to gives the same CAC-001 to CAC-005;
+  // CAC-000, CAC-006 and CAC-007 depend on the canister that gave them.
+  code: text;
+  message: text;
+};
+
 // ───────── Access protection ─────────
 
 // Reported by `check_protection_status`. Distinguishes a public app from a
@@ -375,6 +422,35 @@ service: (opt InitArgs) -> {
   // assets to write in one message, is rejected and writes nothing. The assets
   // must fit in one ingress message (~2 MB) together.
   upload_assets: (vec UploadAssetArguments) -> (blob);
+
+  // Notify the canister that the configuration of its group of canisters
+  // changed. The canister rewrites three files it serves about itself, all of
+  // them or none, writing only what the payload lists:
+  // - `/.well-known/ic-domains`: its own `domains`, one per line, which the
+  //   boundary nodes read when registering a custom domain.
+  // - `/.well-known/ii-derivation-origin`: `https://` and its own
+  //   `derivation_origin`, on one line; deleted if that is `null`.
+  // - `/.well-known/ii-alternative-origins`: the JSON list of origins that
+  //   may derive against this canister, served with
+  //   `Access-Control-Allow-Origin: *`: its own `domains`, then the `domains`
+  //   of every other canister whose `derivation_origin` is one of its own
+  //   `domains`, each as `https://<domain>`. A derivation origin no canister
+  //   in the payload serves is written all the same, and listed nowhere.
+  //
+  // Returns `Err`, with a `CAC-` code and a message (see `ConfigUpdateError`),
+  // and writes nothing if the payload has no entry for this canister, lists a
+  // canister id twice, contains a name that is not a valid hostname, has a
+  // derivation origin listed in the `domains` of more than one canister, or
+  // would put more than 100 origins (Internet Identity's limit) in one
+  // canister's `ii-alternative-origins`. The whole payload is checked, so
+  // every canister it is sent to reaches the same verdict. Names are written
+  // in lowercase, and a domain listed more than once, ignoring case, once.
+  //
+  // The write is an `upload_assets` underneath (one that may also delete
+  // `ii-derivation-origin`), so the same caveats apply: it returns `Err`
+  // during a sync and in by-proposal mode, and the next sync deletes the files
+  // unless `_preserve` names them.
+  on_config_update: (ConfigUpdate) -> (ConfigUpdateResult);
 
   // ───────── Authorization ─────────
   // A set of extra principals authorized to sync assets. Canister controllers
