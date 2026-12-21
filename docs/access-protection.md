@@ -123,6 +123,7 @@ A minimal page that does both:
 | An HTML page (or any path with no exact asset, such as SPA routes and 404s) | Certified `307 → <login_page>` |
 | A non-HTML asset (JS/CSS/image/JSON) | Certified `401` (a redirect would hand a `<script>` the wrong content type) |
 | The login page itself | Always served (gate-exempt) |
+| A `/.well-known/` file, such as those [`on_config_update`](site-files.md#sending-a-config-update) writes | Certified `401`, like any other non-HTML asset (not exempt) |
 
 Every protected response carries `Cache-Control: no-store` so the shared,
 cookie-blind boundary cache can never replay one visitor's response to another.

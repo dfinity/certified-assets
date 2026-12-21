@@ -1,9 +1,9 @@
 use candid::Principal;
 use canister_core::{
-    AssetDetails, ByteBuf, ChunkId, ExecuteOperationsArguments, HttpRequest, HttpResponse,
-    InitArgs, IssueTokenArgs, ProposedState, ProtectionStatus, RedirectRule, StartSyncResult,
-    TokenInfo, UploadAssetArguments, UploadChunksArguments, Version, guard_can_sync,
-    guard_is_controller, guard_is_governance,
+    AssetDetails, ByteBuf, CanisterConfig, ChunkId, ConfigUpdateResult, ExecuteOperationsArguments,
+    HttpRequest, HttpResponse, InitArgs, IssueTokenArgs, ProposedState, ProtectionStatus,
+    RedirectRule, StartSyncResult, TokenInfo, UploadAssetArguments, UploadChunksArguments, Version,
+    guard_can_sync, guard_is_controller, guard_is_governance,
 };
 use ic_cdk::{init, post_upgrade, query, update};
 
@@ -152,6 +152,18 @@ async fn upload_asset(arg: UploadAssetArguments) -> ByteBuf {
 #[update(guard = "guard_can_sync")]
 async fn upload_assets(assets: Vec<UploadAssetArguments>) -> ByteBuf {
     canister_core::upload_assets(assets).await
+}
+
+// Tells the canister how its group of canisters is configured: each one's
+// custom domains and derivation origin. The same payload goes unchanged to
+// every canister it names; each
+// rewrites its own `/.well-known/ii-alternative-origins`,
+// `/.well-known/ii-derivation-origin` and `/.well-known/ic-domains` from it,
+// in one `upload_assets`, so the same caveats apply. Returns `Err` with a code
+// and a message, having written nothing, for a payload it cannot act on.
+#[update(guard = "guard_can_sync")]
+async fn on_config_update(config: Vec<(String, CanisterConfig)>) -> ConfigUpdateResult {
+    canister_core::on_config_update(config).await
 }
 
 // ───────── Access protection ─────────
