@@ -65,8 +65,8 @@ that isn't in `dir` is deleted. Two pieces work together to change that for chos
 files:
 
 - the `upload_asset` canister method writes a single file outside a deploy
-  (`upload_assets` writes several, and `on_config_update` writes the files that tie
-  a group of canisters to one sign-in), and
+  (`upload_assets` writes several, and `on_config_update` writes the well-known
+  files that describe a group of canisters), and
 - a `_preserve` file in `dir` stops later deploys from deleting it.
 
 ### Uploading a single file
@@ -113,10 +113,10 @@ Everything above applies to each file, plus:
 
 ### Sending a config update
 
-`on_config_update` is for apps made of several frontend canisters that share one
-[Internet Identity](https://docs.internetcomputer.org/guides/authentication/internet-identity/#alternative-origins)
-sign-in, so that a user is the same principal on all of them. You describe the whole
-group once, and send the same description to every canister in it:
+`on_config_update` tells a canister the configuration of the group of canisters it
+belongs to, and this canister answers by rewriting three files it serves about
+itself. You describe the whole group once, and send the same description to every
+canister in it:
 
 ```bash
 icp canister call frontend on_config_update '(vec { record { "launchpad"; record { canister_id = principal "ryjl3-tyaaa-aaaaa-aaaba-cai"; domains = vec { "example.com"; "www.example.com" }; derivation_origin = opt "example.com" } }; record { "openhr"; record { canister_id = principal "rdmx6-jaaaa-aaaaa-aaadq-cai"; domains = vec { "hr.example.com" }; derivation_origin = opt "example.com" } } })'
@@ -128,7 +128,7 @@ Each entry has a name of your choosing, and:
 |-------|---------|
 | `canister_id` | The canister the entry describes. |
 | `domains` | Its custom domains, as bare hostnames without `https://`. |
-| `derivation_origin` | The domain the canister's frontend signs in under, as a bare hostname such as `example.com`, or `null` for none. It may be one of the canister's own domains or another canister's. |
+| `derivation_origin` | A bare hostname such as `example.com`, written to `ii-derivation-origin`, or `null` to delete that file. It may be one of the canister's own domains or another canister's. |
 
 A canister finds the entry with its own ID and rewrites three files. It writes only
 what the description lists, and adds nothing of its own, not even its
@@ -149,12 +149,9 @@ A derivation origin that no canister in the description lists in its `domains` i
 still written, and is added to no canister's list. Names are written in lowercase,
 and a domain listed more than once, ignoring case, is written once.
 
-Your frontend still has to pass the derivation origin to Internet Identity when
-signing in. It can read it from `/.well-known/ii-derivation-origin`.
-
 The call returns `(variant { Ok })`, or
 `(variant { Err = record { code = "CAC-001"; message = "..." } })` with nothing
-written. The `code` says why:
+written. The `code`, one of this canister's error codes, says why:
 
 | `code` | Refused because |
 |--------|-----------------|
@@ -168,9 +165,9 @@ written. The `code` says why:
 | `CAC-007` | A deploy or another upload is in progress. Retry once it finishes. |
 
 A code keeps its meaning across releases, so you can match on it; `message` is for
-people and may change. The whole description is checked each time, so every canister
-gives the same answer to it. Only `CAC-000`, `CAC-006` and `CAC-007` depend on the
-canister that gives them.
+people and may change. `CAC-002` to `CAC-005` depend only on the description, so
+every canister it names gives the same answer. `CAC-001` depends on which canister
+receives it, and `CAC-000`, `CAC-006` and `CAC-007` on that canister's state.
 
 The three files are written like any other upload, all or none, so the next deploy
 deletes them unless `_preserve` names them:
@@ -180,6 +177,13 @@ deletes them unless `_preserve` names them:
 /.well-known/ii-derivation-origin
 /.well-known/ic-domains
 ```
+
+`_preserve` only keeps files that are missing from `dir`. If `dir` also contains any
+of these files, the next deploy replaces what `on_config_update` wrote with the copy
+from `dir`, so leave them out of `dir`.
+
+On a canister with [access protection](access-protection.md) enabled, the three files
+are gated like every other path: a request without a valid access cookie gets a `401`.
 
 ### Listing files in `_preserve`
 
@@ -232,8 +236,10 @@ www.example.com
 
 `.well-known/` is uploaded despite the leading dot, so the file is served at
 `/.well-known/ic-domains`, which is where the Internet Computer's boundary nodes look
-when registering a custom domain. Registering the domain itself is an IC platform step;
-see the [custom domains documentation](https://docs.internetcomputer.org/guides/frontends/custom-domains/)
+when registering a custom domain. A [config update](#sending-a-config-update) also
+writes this file; use one or the other, not both. Registering the domain itself is
+an IC platform step; see the
+[custom domains documentation](https://docs.internetcomputer.org/guides/frontends/custom-domains/)
 for the full process.
 
 ## The 404 page

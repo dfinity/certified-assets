@@ -201,9 +201,8 @@ type CanisterConfig = record {
   // Custom domain names the canister is served from, as bare hostnames
   // (`example.com`, no `https://`). Written to the files in lowercase.
   domains: vec text;
-  // The origin this canister's frontends derive Internet Identity principals
-  // for, as a bare hostname (`example.com`, no `https://`). `null` deletes
-  // the canister's `ii-derivation-origin` file.
+  // A bare hostname (`example.com`, no `https://`), written to the
+  // canister's `ii-derivation-origin` file. `null` deletes that file.
   derivation_origin: opt text;
 };
 
@@ -235,8 +234,9 @@ type ConfigUpdateError = record {
   //   CAC-006  the canister deploys by proposal: direct uploads are disabled
   //   CAC-007  a sync or another upload is in progress; retry once it
   //            finishes
-  // Every canister a payload is sent to gives the same CAC-001 to CAC-005;
-  // CAC-000, CAC-006 and CAC-007 depend on the canister that gave them.
+  // CAC-002 to CAC-005 depend only on the payload, so every canister it
+  // names gives the same one. CAC-001 depends on which canister receives
+  // the payload; CAC-000, CAC-006 and CAC-007 on that canister's state.
   code: text;
   message: text;
 };
@@ -426,8 +426,7 @@ service: (opt InitArgs) -> {
   // Notify the canister that the configuration of its group of canisters
   // changed. The canister rewrites three files it serves about itself, all of
   // them or none, writing only what the payload lists:
-  // - `/.well-known/ic-domains`: its own `domains`, one per line, which the
-  //   boundary nodes read when registering a custom domain.
+  // - `/.well-known/ic-domains`: its own `domains`, one per line.
   // - `/.well-known/ii-derivation-origin`: `https://` and its own
   //   `derivation_origin`, on one line; deleted if that is `null`.
   // - `/.well-known/ii-alternative-origins`: the JSON list of origins that
@@ -443,7 +442,7 @@ service: (opt InitArgs) -> {
   // derivation origin listed in the `domains` of more than one canister, or
   // would put more than 100 origins (Internet Identity's limit) in one
   // canister's `ii-alternative-origins`. The whole payload is checked, so
-  // every canister it is sent to reaches the same verdict. Names are written
+  // every canister it names reaches the same verdict. Names are written
   // in lowercase, and a domain listed more than once, ignoring case, once.
   //
   // The write is an `upload_assets` underneath (one that may also delete
