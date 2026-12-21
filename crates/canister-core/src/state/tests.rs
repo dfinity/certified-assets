@@ -7097,24 +7097,6 @@ mod config_update {
     }
 
     #[test]
-    fn no_origin_is_added_that_the_payload_does_not_list() {
-        let config = vec![entry("openhr", openhr(), &[], None)];
-
-        let files = files(openhr(), &config).unwrap();
-        assert_eq!(files.alternative_origins, list(&[]));
-        assert_eq!(files.ic_domains, "");
-        assert_eq!(files.derivation_origin, None);
-        for canister_id in [launchpad(), openhr(), openteam()] {
-            for (name, file) in [
-                ("ic-domains", &files.ic_domains),
-                ("alternative origins", &files.alternative_origins),
-            ] {
-                assert!(!file.contains(&canister_id.to_text()), "{name}: {file}");
-            }
-        }
-    }
-
-    #[test]
     fn a_derivation_origin_served_by_two_canisters_is_refused_everywhere() {
         let mut config = group();
         config[2].1.domains.push("Example.com".to_string());

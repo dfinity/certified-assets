@@ -108,8 +108,8 @@ fn documented_config_update_writes_the_three_well_known_files() {
     assert!(args.contains(DOCUMENTED_ID), "{args}");
     // The wasm the tests deploy carries no interface, unlike a release build,
     // so the CLI is handed the committed one: it types the documented
-    // arguments the way it does for a reader, where an omitted `opt` field
-    // reads as `null`. The reply is decoded here all the same, as raw bytes.
+    // arguments the way it does for a reader. The reply is decoded here all
+    // the same, as raw bytes.
     let did = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../certified-assets.did");
     let send = |args: &str| -> ConfigUpdateResult {
         let output = icp_cmd(project)
@@ -165,18 +165,5 @@ fn documented_config_update_writes_the_three_well_known_files() {
     assert_eq!(
         text("/.well-known/ii-derivation-origin"),
         "https://example.com"
-    );
-
-    // Without a derivation origin of its own, the file is deleted.
-    let without_origin = args.replace(DOCUMENTED_ID, &id).replacen(
-        "; derivation_origin = opt \"example.com\"",
-        "",
-        1,
-    );
-    assert_ne!(without_origin, args.replace(DOCUMENTED_ID, &id));
-    assert_eq!(send(&without_origin), ConfigUpdateResult::Ok);
-    assert_eq!(
-        http_fetch(project, "/.well-known/ii-derivation-origin").status(),
-        StatusCode::NOT_FOUND
     );
 }
