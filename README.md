@@ -96,7 +96,7 @@ which `icp-cli` expands into a canister build + sync config:
 canisters:
   - name: frontend
     recipe:
-      type: "@dfinity/static-site@v1.0.0"
+      type: "@dfinity/static-site@v1.1.0"
       configuration:
         dir: dist           # required: the single asset directory
         build: [npm run build]   # optional: commands run before sync
