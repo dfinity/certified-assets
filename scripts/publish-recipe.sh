@@ -79,6 +79,8 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$VERSION" ] || die "missing <version-tag> (e.g. v1.0.0)"
+# Betas (v1.1.0-beta.1) are deliberately refused: they are published as GitHub
+# pre-releases only and never reach the recipe registry.
 [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must look like v1.0.0, got: $VERSION"
 
 command -v gh >/dev/null 2>&1 || die "gh (GitHub CLI) is required"

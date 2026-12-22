@@ -104,7 +104,8 @@ recipe-release: release
 	echo "Wrote $(DIST)/recipe.hbs for v$$version"
 
 # Create the release tag for HEAD from the workspace version in Cargo.toml: the
-# tag is `v<major>.<minor>.<patch>` (e.g. v0.1.0). Bump the version in
+# tag is `v<major>.<minor>.<patch>` (e.g. v0.1.0), or
+# `v<major>.<minor>.<patch>-beta.<n>` for a beta. Bump the version in
 # [workspace.package] and commit first, then run this and push the tag
 # (`git push origin v<version>`) to trigger the release workflow, which re-reads
 # the version from Cargo.toml and rejects a mismatch. Reading the single `^version`
