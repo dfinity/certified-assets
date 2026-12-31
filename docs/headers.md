@@ -106,9 +106,9 @@ A useful baseline to copy and adapt:
   Cache-Control: public, max-age=0, must-revalidate
 ```
 
-The `connect-src` line lets the page call canisters: `default-src 'self'` alone blocks
-them, and `@icp-sdk/core` calls `https://icp0.io` on `icp0.io` pages and
-`https://icp-api.io` on `icp.net` and custom domains.
+`default-src 'self'` alone only allows the page's own address, but `@icp-sdk/core` calls
+canisters at `https://icp0.io` on `icp0.io` pages and at `https://icp-api.io` on `icp.net`
+and custom domains, so both are listed in `connect-src`.
 
 You may set `Set-Cookie` freely; note the canister adds its own `ic_env` cookie to
 HTML responses, so don't reuse that name. It arrives as **two** `Set-Cookie` headers
