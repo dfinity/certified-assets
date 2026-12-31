@@ -95,7 +95,7 @@ A useful baseline to copy and adapt:
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
-  Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'
+  Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://icp0.io https://icp-api.io
 
 # Fingerprinted build assets never change, so cache them hard
 /assets/*
@@ -105,6 +105,10 @@ A useful baseline to copy and adapt:
 /*.html
   Cache-Control: public, max-age=0, must-revalidate
 ```
+
+The `connect-src` line lets the page call canisters: `default-src 'self'` alone blocks
+them, and `@icp-sdk/core` calls `https://icp0.io` on `icp0.io` pages and
+`https://icp-api.io` on `icp.net` and custom domains.
 
 You may set `Set-Cookie` freely; note the canister adds its own `ic_env` cookie to
 HTML responses, so don't reuse that name. It arrives as **two** `Set-Cookie` headers
